@@ -22,13 +22,26 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="control_center.py" />
-    <Compile Include="dll_bridge.py" />
-    <Compile Include="main_window.py" />
-    <Compile Include="profiles.py" />
-    <Compile Include="threads.py" />
+    <Compile Include="dll_bridge.py">
+      <Publish>True</Publish>
+    </Compile>
+    <Compile Include="hotkeys.py">
+      <Publish>True</Publish>
+    </Compile>
+    <Compile Include="main_window.py">
+      <Publish>True</Publish>
+    </Compile>
+    <Compile Include="profiles.py">
+      <Publish>True</Publish>
+    </Compile>
+    <Compile Include="threads.py">
+      <Publish>True</Publish>
+    </Compile>
   </ItemGroup>
   <ItemGroup>
-    <Content Include="InsydeDCHU.dll" />
+    <Compile Include="InsydeDCHU.dll">
+      <Publish>True</Publish>
+    </Compile>
   </ItemGroup>
   <Import Project="$(MSBuildExtensionsPath32)\Microsoft\VisualStudio\v$(VisualStudioVersion)\Python Tools\Microsoft.PythonTools.targets" />
   <!-- Uncomment the CoreCompile target to enable the Build command in

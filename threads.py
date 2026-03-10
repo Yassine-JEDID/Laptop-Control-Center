@@ -11,9 +11,10 @@ from typing import Callable
 
 
 class EffectThread:
-    def __init__(self, effect: str, base_color: tuple, callback: Callable):
+    def __init__(self, effect: str, base_color: tuple, speed: float, callback: Callable):
         self.effect     = effect
         self.base_color = base_color
+        self.speed      = speed   # 0.1 = slow, 1.0 = normal, 3.0 = fast
         self.callback   = callback
         self._running   = False
         self._thread    = None
@@ -33,21 +34,22 @@ class EffectThread:
         t = 0
         while self._running:
             r, g, b = self.base_color
+            s = self.speed  # read live so slider updates take effect
             if self.effect == "breathing":
-                f = (math.sin(t * 0.05) + 1) / 2
+                f = (math.sin(t * 0.05 * s) + 1) / 2
                 r2, g2, b2 = int(r*f), int(g*f), int(b*f)
             elif self.effect == "wave_rgb":
-                r2 = int((math.sin(t * 0.04) + 1) / 2 * 255)
-                g2 = int((math.sin(t * 0.04 + 2.094) + 1) / 2 * 255)
-                b2 = int((math.sin(t * 0.04 + 4.189) + 1) / 2 * 255)
+                r2 = int((math.sin(t * 0.04 * s) + 1) / 2 * 255)
+                g2 = int((math.sin(t * 0.04 * s + 2.094) + 1) / 2 * 255)
+                b2 = int((math.sin(t * 0.04 * s + 4.189) + 1) / 2 * 255)
             elif self.effect == "fire":
-                r2 = min(255, int(200 + 55 * math.sin(t * 0.1)))
-                g2 = max(0,   int(60  + 40 * math.sin(t * 0.13)))
+                r2 = min(255, int(200 + 55 * math.sin(t * 0.1 * s)))
+                g2 = max(0,   int(60  + 40 * math.sin(t * 0.13 * s)))
                 b2 = 0
             elif self.effect == "ocean":
                 r2 = 0
-                g2 = max(80,  int(120 + 80 * math.sin(t * 0.07)))
-                b2 = min(255, int(180 + 75 * math.sin(t * 0.05 + 1)))
+                g2 = max(80,  int(120 + 80 * math.sin(t * 0.07 * s)))
+                b2 = min(255, int(180 + 75 * math.sin(t * 0.05 * s + 1)))
             else:
                 r2, g2, b2 = r, g, b
             try:
