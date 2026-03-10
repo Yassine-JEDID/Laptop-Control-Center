@@ -1,4 +1,4 @@
-﻿"""
+"""
 control_center.py
 -----------------
 Entry point. Run as Administrator for DLL access.
