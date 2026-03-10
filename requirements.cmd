@@ -1,0 +1,11 @@
+pip install math
+pip install time
+pip install threading
+pip install typing
+pip install json
+pip install pathlib 
+pip install tkinter
+pip install ctypes
+pip install os
+pip install pystray
+pip install PIL
