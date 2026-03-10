@@ -8,3 +8,4 @@ pip install ctypes
 pip install os
 pip install pystray
 pip install PIL
+pip install pynput
