@@ -1,18 +1,20 @@
 ﻿"""
 hotkeys.py
 ----------
-Global Ctrl+Shift keyboard shortcuts for KeyLight.
+Global AltGr+key keyboard shortcuts for KeyLight.
 Runs in a background thread via pynput.
 
+On Windows, AltGr is reported as alt_r + ctrl_r simultaneously.
+
 Shortcuts:
-  Ctrl+Shift+S  → Screen Sync
-  Ctrl+Shift+B  → Breathing
-  Ctrl+Shift+W  → RGB Wave
-  Ctrl+Shift+F  → Fire
-  Ctrl+Shift+O  → Ocean
-  Ctrl+Shift+X  → Static
-  Ctrl+Shift+U  → Brightness +20
-  Ctrl+Shift+D  → Brightness -20
+  AltGr+S  → Screen Sync
+  AltGr+B  → Breathing
+  AltGr+W  → RGB Wave
+  AltGr+F  → Fire
+  AltGr+O  → Ocean
+  AltGr+X  → Static
+  AltGr+U  → Brightness +20
+  AltGr+D  → Brightness -20
 
 Usage:
   from hotkeys import HotkeyManager
@@ -22,10 +24,10 @@ Usage:
   hk.stop()
 """
 
-from typing import Callable, Optional
+from typing import Callable
 
 
-# Virtual key codes (platform-independent, works on Windows regardless of modifiers)
+# Virtual key codes
 COMBOS = {
     83: "screen_sync",   # S
     66: "breathing",     # B
@@ -39,14 +41,6 @@ COMBOS = {
 
 
 class HotkeyManager:
-    """
-    Listens for global Ctrl+Shift+key combos and calls the provided callbacks.
-
-    Args:
-        on_effect:     called with effect name (str) e.g. "breathing"
-        on_brightness: called with delta (int) e.g. +20 or -20
-    """
-
     def __init__(self,
                  on_effect:     Callable[[str], None],
                  on_brightness: Callable[[int], None]):
@@ -60,19 +54,15 @@ class HotkeyManager:
 
             pressed = set()
 
-            def _ctrl():
-                return (kb.Key.ctrl   in pressed or
-                        kb.Key.ctrl_l in pressed or
-                        kb.Key.ctrl_r in pressed)
-
-            def _shift():
-                return (kb.Key.shift   in pressed or
-                        kb.Key.shift_l in pressed or
-                        kb.Key.shift_r in pressed)
+            def _altgr():
+                # Windows sends AltGr as right-Alt + right-Ctrl simultaneously
+                has_alt_r  = kb.Key.alt_r  in pressed
+                has_ctrl_r = kb.Key.ctrl_r in pressed
+                return has_alt_r and has_ctrl_r
 
             def on_press(key):
                 pressed.add(key)
-                if not (_ctrl() and _shift()):
+                if not _altgr():
                     return
                 vk = getattr(key, "vk", None)
                 if vk is None:
@@ -91,7 +81,7 @@ class HotkeyManager:
             self._listener = kb.Listener(on_press=on_press, on_release=on_release)
             self._listener.daemon = True
             self._listener.start()
-            print("[OK] Global hotkeys active (Ctrl+Shift+key)")
+            print("[OK] Global hotkeys active (AltGr+key)")
 
         except ImportError:
             print("[WARN] pynput not installed — hotkeys disabled. Run: pip install pynput")

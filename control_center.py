@@ -6,11 +6,52 @@ Closing the window minimizes to system tray.
 Tray menu includes quick effect switching.
 """
 
+import ctypes
+# Single instance check — if already running, bring window to front and exit.
+_mutex = ctypes.windll.kernel32.CreateMutexW(None, False, "GigabyteControlCenter_SingleInstance")
+if ctypes.windll.kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
+    # Find the existing window and bring it to front
+    import ctypes.wintypes
+    hwnd = ctypes.windll.user32.FindWindowW(None, "KeyLight — Keyboard RGB")
+    if hwnd:
+        ctypes.windll.user32.ShowWindow(hwnd, 9)   # SW_RESTORE
+        ctypes.windll.user32.SetForegroundWindow(hwnd)
+    import sys
+    sys.exit(0)
+
+# Initialize COM STA on the main thread before anything else.
+# InsydeDCHU.dll uses WMI/COM internally and crashes without this.
+try:
+    ctypes.windll.ole32.CoInitializeEx(None, 0)
+except Exception:
+    pass
+
 import tkinter as tk
 import threading
+import sys
+import os
+import traceback
 import pystray
 from PIL import Image, ImageDraw
 from main_window import MainWindow, _state
+
+
+def _crash_log(exc_type, exc_value, exc_tb):
+    try:
+        base = os.path.dirname(os.path.abspath(sys.executable))
+        with open(os.path.join(base, "crash.log"), "a") as f:
+            traceback.print_exception(exc_type, exc_value, exc_tb, file=f)
+    except Exception:
+        pass
+    sys.__excepthook__(exc_type, exc_value, exc_tb)
+
+sys.excepthook = _crash_log
+
+# Also catch exceptions in threads
+def _thread_excepthook(args):
+    _crash_log(args.exc_type, args.exc_value, args.exc_traceback)
+
+threading.excepthook = _thread_excepthook
 
 _root = None
 _app  = None

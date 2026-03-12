@@ -9,11 +9,15 @@ Full tkinter UI for KeyLight keyboard RGB controller.
 
 import tkinter as tk
 from tkinter import ttk
+import ctypes
 import math
 
-from dll_bridge import keyboard
-from threads    import EffectThread, ScreenSamplerThread
-from profiles   import load_profiles, save_profiles
+from dll_bridge    import keyboard
+import dll_bridge as _dll_bridge
+from threads       import EffectThread, ScreenSamplerThread
+from profiles      import load_profiles, save_profiles, load_last_state, save_last_state
+from keyboard_view import KeyboardView
+from monitor       import get_cpu_usage, get_gpu_stats, nvml_available
 
 # ── Colors ────────────────────────────────────────────────────────────────────
 
@@ -93,39 +97,44 @@ class ColorWheel(tk.Canvas):
     """
     Draws a circular HSV hue/saturation wheel + a vertical value (brightness) bar.
     Calls on_color(r, g, b) whenever the user picks a color.
+    The wheel image is cached per brightness-value so dragging hue/sat
+    only moves the cursor — no pixel recomputation.
     """
-    SIZE   = 200   # wheel diameter
-    BAR_W  = 22    # value bar width
-    PAD    = 8     # gap between wheel and bar
+    SIZE   = 200
+    BAR_W  = 22
+    PAD    = 8
 
     def __init__(self, parent, on_color, **kw):
         total_w = self.SIZE + self.PAD + self.BAR_W + 4
         super().__init__(parent, width=total_w, height=self.SIZE,
                          bg=BG_PANEL, highlightthickness=0, **kw)
-        self.on_color  = on_color
-        self._hue      = 0.0
-        self._sat      = 1.0
-        self._val      = 1.0
-        self._img      = None
-        self._bar_img  = None
-        self._cx       = self.SIZE // 2
-        self._cy       = self.SIZE // 2
-        self._r        = self.SIZE // 2 - 2
+        self.on_color   = on_color
+        self._hue       = 0.0
+        self._sat       = 1.0
+        self._val       = 1.0
+        self._img       = None
+        self._bar_img   = None
+        self._wheel_val = None   # val used for cached wheel image
+        self._cx        = self.SIZE // 2
+        self._cy        = self.SIZE // 2
+        self._r         = self.SIZE // 2 - 2
 
         self._draw_wheel()
         self._draw_bar()
         self._draw_cursors()
 
-        self.bind("<ButtonPress-1>",   self._on_press)
-        self.bind("<B1-Motion>",       self._on_drag)
+        self.bind("<ButtonPress-1>", self._on_press)
+        self.bind("<B1-Motion>",     self._on_drag)
 
     def _draw_wheel(self):
-        import tkinter as tk
+        # Only recompute if brightness value changed
+        if self._wheel_val == self._val and self._img is not None:
+            return
+        self._wheel_val = self._val
         size = self.SIZE
         img  = tk.PhotoImage(width=size, height=size)
         cx = cy = size // 2
         r  = size // 2 - 2
-        # Build pixel data row by row
         rows = []
         for y in range(size):
             row = []
@@ -145,13 +154,13 @@ class ColorWheel(tk.Canvas):
         self.create_image(0, 0, anchor="nw", image=img, tags="wheel")
 
     def _draw_bar(self):
-        size  = self.SIZE
-        bx    = self.SIZE + self.PAD
-        bw    = self.BAR_W
-        img   = tk.PhotoImage(width=bw, height=size)
-        rows  = []
+        size = self.SIZE
+        bx   = self.SIZE + self.PAD
+        bw   = self.BAR_W
+        img  = tk.PhotoImage(width=bw, height=size)
+        rows = []
         for y in range(size):
-            v   = 1.0 - y / (size - 1)
+            v = 1.0 - y / (size - 1)
             rv, gv, bv = _hsv_to_rgb(self._hue, self._sat, v)
             row = [f"#{rv:02x}{gv:02x}{bv:02x}"] * bw
             rows.append("{" + " ".join(row) + "}")
@@ -161,40 +170,34 @@ class ColorWheel(tk.Canvas):
 
     def _draw_cursors(self):
         self.delete("cursor")
-        # Wheel cursor
         angle = math.radians(self._hue)
         dist  = self._sat * self._r
         cx    = self._cx + dist * math.cos(angle)
         cy    = self._cy - dist * math.sin(angle)
         self.create_oval(cx-6, cy-6, cx+6, cy+6,
                          outline="white", width=2, tags="cursor")
-        # Bar cursor
-        bx  = self.SIZE + self.PAD
-        by  = int((1 - self._val) * (self.SIZE - 1))
+        bx = self.SIZE + self.PAD
+        by = int((1 - self._val) * (self.SIZE - 1))
         self.create_rectangle(bx-2, by-4, bx+self.BAR_W+2, by+4,
                               outline="white", width=2, tags="cursor")
 
-    def _on_press(self, e):
-        self._pick(e.x, e.y)
-
-    def _on_drag(self, e):
-        self._pick(e.x, e.y)
+    def _on_press(self, e): self._pick(e.x, e.y)
+    def _on_drag(self, e):  self._pick(e.x, e.y)
 
     def _pick(self, x, y):
         bx = self.SIZE + self.PAD
         if x >= bx:
-            # Value bar
             self._val = max(0.0, min(1.0, 1.0 - y / (self.SIZE - 1)))
-            self._draw_wheel()
+            self._draw_wheel()   # cached — only redraws when val changes
             self._draw_bar()
         else:
-            # Wheel
             dx = x - self._cx; dy = y - self._cy
             dist = math.hypot(dx, dy)
             if dist <= self._r + 8:
                 self._hue = (math.degrees(math.atan2(-dy, dx)) + 360) % 360
                 self._sat = min(1.0, dist / self._r)
                 self._draw_bar()
+            # No wheel redraw needed — cursor moves, image stays
         self._draw_cursors()
         r, g, b = _hsv_to_rgb(self._hue, self._sat, self._val)
         self.on_color(r, g, b)
@@ -212,16 +215,34 @@ class ColorWheel(tk.Canvas):
 class MainWindow:
     def __init__(self, root: tk.Tk):
         self.root = root
+        _dll_bridge._tk_root = root
         _state["profiles"] = load_profiles()
+        self._save_timer   = None   # pending after() handle for auto-save
 
         root.title("KeyLight — Keyboard RGB")
-        root.geometry("720x580")
-        root.minsize(700, 520)
+        root.geometry("820x680")
+        root.minsize(820, 620)
         root.configure(bg=BG)
 
         self._build_ui()
         self._bind_shortcuts()
-        self._apply_color_full(*_state["color"])
+
+        # Restore last state, fall back to default color
+        last = load_last_state()
+        if last:
+            r, g, b = last.get("r", 255), last.get("g", 60), last.get("b", 120)
+            bri     = last.get("brightness", 200)
+            effect  = last.get("effect")
+            _state["brightness"] = bri
+            if "bri_var" in _widgets:
+                _widgets["bri_var"].set(bri)
+            keyboard.set_brightness(bri)
+            if effect and effect not in ("static", None):
+                self._activate_effect(effect)
+            else:
+                self._apply_color_full(r, g, b)
+        else:
+            self._apply_color_full(*_state["color"])
 
     # ── Shortcuts ─────────────────────────────────────────────────────────────
 
@@ -268,7 +289,7 @@ class MainWindow:
 
         # Shortcut hint
         hint = tk.Label(self.root,
-            text="Ctrl+Shift+S=ScreenSync  B=Breathing  W=Wave  F=Fire  O=Ocean  X=Static  U/D=Brightness",
+            text="AltGr+S=ScreenSync  B=Breathing  W=Wave  F=Fire  O=Ocean  X=Static  U/D=Brightness",
             font=("Segoe UI", 8), fg=TEXT_DIM, bg=BG)
         hint.pack(fill="x", padx=20, pady=(0,2))
 
@@ -280,14 +301,58 @@ class MainWindow:
         color_tab    = tk.Frame(nb, bg=BG_PANEL)
         effects_tab  = tk.Frame(nb, bg=BG_PANEL)
         profiles_tab = tk.Frame(nb, bg=BG_PANEL)
+        power_tab    = tk.Frame(nb, bg=BG_PANEL)
+        fan_tab      = tk.Frame(nb, bg=BG_PANEL)
+        settings_tab = tk.Frame(nb, bg=BG_PANEL)
 
         nb.add(color_tab,    text="  Color  ")
         nb.add(effects_tab,  text="  Effects  ")
         nb.add(profiles_tab, text="  Profiles  ")
+        nb.add(power_tab,    text="  Power  ")
+        nb.add(fan_tab,      text="  Fan  ")
+        nb.add(settings_tab, text="  Settings  ")
 
         self._build_color_tab(color_tab)
         self._build_effects_tab(effects_tab)
         self._build_profiles_tab(profiles_tab)
+        self._build_power_tab(power_tab)
+        self._build_fan_tab(fan_tab)
+        self._build_settings_tab(settings_tab)
+
+        self._nb         = nb
+        self._power_tab  = power_tab
+        self._fan_tab    = fan_tab
+        self._power_poll = None
+        self._fan_poll   = None
+        nb.bind("<<NotebookTabChanged>>", self._on_tab_changed)
+
+    def _schedule_save(self):
+        """Cancel any pending save and schedule a new one 3s from now."""
+        if self._save_timer:
+            self.root.after_cancel(self._save_timer)
+        self._save_timer = self.root.after(3000, self._do_save_state)
+
+    def _do_save_state(self):
+        self._save_timer = None
+        r, g, b   = _state["color"]
+        bri       = _widgets["bri_var"].get() if "bri_var" in _widgets else _state["brightness"]
+        effect    = _state.get("active_effect")
+        save_last_state(r, g, b, bri, effect)
+
+    def _on_tab_changed(self, event):
+        tab = self._nb.nametowidget(self._nb.select())
+        # Cancel any running polls
+        if self._power_poll:
+            self.root.after_cancel(self._power_poll)
+            self._power_poll = None
+        if self._fan_poll:
+            self.root.after_cancel(self._fan_poll)
+            self._fan_poll = None
+        # Start poll only for the active tab
+        if tab is self._power_tab:
+            self._poll_power_mode()
+        elif tab is self._fan_tab:
+            self._poll_fan_status()
 
     # ── Color Tab ─────────────────────────────────────────────────────────────
 
@@ -364,18 +429,36 @@ class MainWindow:
             btn.pack_propagate(False)
             btn.bind("<Button-1>", lambda e,r=r,g=g,b=b: self._apply_color_full(r,g,b))
 
+        # ── Keyboard Preview ──
+        tk.Frame(outer, bg=BORDER, height=1).pack(fill="x", pady=(10, 8))
+        tk.Label(outer, text="Preview", font=("Segoe UI", 9),
+                 fg=TEXT_DIM, bg=BG_PANEL).pack(anchor="w", pady=(0, 4))
+        self._kb_view = KeyboardView(outer, scale=0.55)
+        self._kb_view.pack(anchor="w")
+
+    def _update_kb(self, r, g, b):
+        if not hasattr(self, "_kb_view"):
+            return
+        # Skip update if color barely changed — saves canvas redraws
+        last = getattr(self, "_kb_last_color", None)
+        if last and abs(r-last[0]) + abs(g-last[1]) + abs(b-last[2]) < 8:
+            return
+        self._kb_last_color = (r, g, b)
+        self._kb_view.set_color(r, g, b)
+
     def _on_wheel_color(self, r, g, b):
         _stop_all()
         self._deactivate_all_cards()
         _state["color"] = (r, g, b)
         keyboard.set_colour(r, g, b)
         hex_col = _hex(r, g, b)
-        if "swatch" in _widgets:
-            _widgets["swatch"].config(bg=hex_col)
+        if "swatch"  in _widgets: _widgets["swatch"].config(bg=hex_col)
         if "r_label" in _widgets:
             _widgets["r_label"].config(text=str(r))
             _widgets["g_label"].config(text=str(g))
             _widgets["b_label"].config(text=str(b))
+        self._update_kb(r, g, b)
+        self._schedule_save()
 
     def _apply_color_full(self, r, g, b):
         _stop_all()
@@ -390,6 +473,8 @@ class MainWindow:
             _widgets["b_label"].config(text=str(b))
         if hasattr(self, "_wheel"):
             self._wheel.set_color(r, g, b)
+        self._update_kb(r, g, b)
+        self._schedule_save()
 
     # ── Effects Tab ───────────────────────────────────────────────────────────
 
@@ -401,12 +486,12 @@ class MainWindow:
                  fg=TEXT, bg=BG_PANEL).pack(anchor="w", pady=(0,16))
 
         EFFECTS = [
-            ("Screen Sync", "screen_sync", "Dominant color from center of screen  [Ctrl+Shift+S]", True),
-            ("Breathing",   "breathing",   "Pulses with your chosen color  [Ctrl+Shift+B]",         False),
-            ("RGB Wave",    "wave_rgb",    "Full spectrum cycle  [Ctrl+Shift+W]",                    False),
-            ("Fire",        "fire",        "Warm flickering flame  [Ctrl+Shift+F]",                  False),
-            ("Ocean",       "ocean",       "Cool shifting tides  [Ctrl+Shift+O]",                    False),
-            ("Static",      "static",      "Solid color, no animation  [Ctrl+Shift+X]",              False),
+            ("Screen Sync", "screen_sync", "Dominant color from center of screen  [AltGr+S]", True),
+            ("Breathing",   "breathing",   "Pulses with your chosen color  [AltGr+B]",         False),
+            ("RGB Wave",    "wave_rgb",    "Full spectrum cycle  [AltGr+W]",                    False),
+            ("Fire",        "fire",        "Warm flickering flame  [AltGr+F]",                  False),
+            ("Ocean",       "ocean",       "Cool shifting tides  [AltGr+O]",                    False),
+            ("Static",      "static",      "Solid color, no animation  [AltGr+X]",              False),
         ]
 
         self._effect_btns = {}
@@ -508,6 +593,7 @@ class MainWindow:
                 lambda r,g,b: self.root.after(0, lambda r=r,g=g,b=b: self._effect_callback(r,g,b)))
             t.start()
             _state["effect_thread"] = t
+        self._schedule_save()
 
     def _on_screen_color(self, r, g, b):
         _state["color"] = (r, g, b)
@@ -520,11 +606,13 @@ class MainWindow:
             _widgets["r_label"].config(text=str(r))
             _widgets["g_label"].config(text=str(g))
             _widgets["b_label"].config(text=str(b))
+        self._update_kb(r, g, b)
 
     def _effect_callback(self, r, g, b):
         _state["color"] = (r, g, b)
         keyboard.set_colour(r, g, b)
         if "swatch" in _widgets: _widgets["swatch"].config(bg=_hex(r,g,b))
+        self._update_kb(r, g, b)
 
     # ── Profiles Tab ──────────────────────────────────────────────────────────
 
@@ -616,6 +704,408 @@ class MainWindow:
         del _state["profiles"][name]
         save_profiles(_state["profiles"])
         self._refresh_profiles()
+
+    # ── Power Tab ─────────────────────────────────────────────────────────────
+
+    def _build_power_tab(self, parent):
+        outer = tk.Frame(parent, bg=BG_PANEL)
+        outer.pack(fill="both", expand=True, padx=20, pady=16)
+
+        tk.Label(outer, text="Power Mode", font=("Segoe UI", 13, "bold"),
+                 fg=TEXT, bg=BG_PANEL).pack(anchor="w", pady=(0, 4))
+        tk.Label(outer, text="Controls CPU/GPU performance profile via the EC chip.",
+                 font=("Segoe UI", 9), fg=TEXT_DIM, bg=BG_PANEL).pack(anchor="w", pady=(0, 14))
+
+        tk.Frame(outer, bg=BORDER, height=1).pack(fill="x", pady=(0, 16))
+
+        MODES = [
+            (keyboard.POWER_QUIET,         "Quiet",         "Low noise, reduced performance",          "#4488ff"),
+            (keyboard.POWER_SAVING,         "Power Saving",  "Maximum battery life, minimal TDP",       "#44cc88"),
+            (keyboard.POWER_PERFORMANCE,    "Performance",   "Full CPU/GPU power unlocked",             "#ff8844"),
+            (keyboard.POWER_ENTERTAINMENT,  "Entertainment", "Balanced for media and light gaming",     "#cc44ff"),
+        ]
+
+        self._power_btns = {}
+        current = keyboard.get_power_mode()
+
+        for mode_id, label, desc, color in MODES:
+            card = tk.Frame(outer, bg=BG_CARD, cursor="hand2",
+                            highlightbackground=BORDER, highlightthickness=1)
+            card.pack(fill="x", pady=5)
+            inner = tk.Frame(card, bg=BG_CARD, pady=10, padx=14)
+            inner.pack(fill="x")
+
+            indicator = tk.Frame(inner, bg=color, width=6)
+            indicator.pack(side="left", fill="y", padx=(0, 12))
+
+            txt = tk.Frame(inner, bg=BG_CARD)
+            txt.pack(side="left", fill="both", expand=True)
+            tk.Label(txt, text=label, font=("Segoe UI", 11, "bold"),
+                     fg=TEXT, bg=BG_CARD, anchor="w").pack(fill="x")
+            tk.Label(txt, text=desc, font=("Segoe UI", 9),
+                     fg=TEXT_DIM, bg=BG_CARD, anchor="w").pack(fill="x")
+
+            active_dot = tk.Label(inner, text="●", font=("Segoe UI", 14),
+                                   fg=color, bg=BG_CARD)
+            active_dot.pack(side="right", padx=8)
+            active_dot.pack_forget()  # hidden by default
+
+            self._power_btns[mode_id] = (card, active_dot, color)
+
+            for w in (card, inner, txt):
+                w.bind("<Button-1>", lambda e, m=mode_id: self._set_power_mode(m))
+            for lbl_w in txt.winfo_children():
+                lbl_w.bind("<Button-1>", lambda e, m=mode_id: self._set_power_mode(m))
+
+        self._set_power_mode(current, write=False)
+
+    def _poll_power_mode(self):
+        try:
+            current = keyboard.get_power_mode()
+            for mid, (card, dot, color) in self._power_btns.items():
+                if mid == current:
+                    card.config(highlightbackground=color)
+                    dot.pack(side="right", padx=8)
+                else:
+                    card.config(highlightbackground=BORDER)
+                    dot.pack_forget()
+        except Exception:
+            pass
+        self._power_poll = self.root.after(3000, self._poll_power_mode)
+
+    def _set_power_mode(self, mode_id, write=True):
+        for mid, (card, dot, color) in self._power_btns.items():
+            if mid == mode_id:
+                card.config(highlightbackground=color)
+                dot.pack(side="right", padx=8)
+            else:
+                card.config(highlightbackground=BORDER)
+                dot.pack_forget()
+        if write:
+            keyboard.set_power_mode(mode_id)
+
+    # ── Fan Tab ───────────────────────────────────────────────────────────────
+
+    def _build_fan_tab(self, parent):
+        outer = tk.Frame(parent, bg=BG_PANEL)
+        outer.pack(fill="both", expand=True, padx=20, pady=16)
+
+        tk.Label(outer, text="Fan Control", font=("Segoe UI", 13, "bold"),
+                 fg=TEXT, bg=BG_PANEL).pack(anchor="w", pady=(0, 4))
+        tk.Label(outer, text="Controls fan mode and speed via the EC chip.",
+                 font=("Segoe UI", 9), fg=TEXT_DIM, bg=BG_PANEL).pack(anchor="w", pady=(0, 14))
+
+        tk.Frame(outer, bg=BORDER, height=1).pack(fill="x", pady=(0, 16))
+
+        # ── Monitoring panel ──────────────────────────────────────────────────
+        mon = tk.Frame(outer, bg=BG_CARD, pady=12, padx=14)
+        mon.pack(fill="x", pady=(0, 16))
+
+        def _stat_col(parent, title, color):
+            f = tk.Frame(parent, bg=BG_CARD)
+            f.pack(side="left", expand=True, fill="x")
+            tk.Label(f, text=title, font=("Segoe UI", 8),
+                     fg=TEXT_DIM, bg=BG_CARD).pack(anchor="w")
+            val_lbl = tk.Label(f, text="—", font=("Segoe UI", 13, "bold"),
+                               fg=color, bg=BG_CARD)
+            val_lbl.pack(anchor="w")
+            sub_lbl = tk.Label(f, text="", font=("Segoe UI", 8),
+                               fg=TEXT_DIM, bg=BG_CARD)
+            sub_lbl.pack(anchor="w")
+            return val_lbl, sub_lbl
+
+        self._mon_cpu_usage, self._mon_cpu_sub = _stat_col(mon, "CPU Usage",   "#ff8844")
+        self._mon_cpu_temp,  self._mon_ct_sub  = _stat_col(mon, "CPU Temp",    "#ff5533")
+        self._mon_gpu_usage, self._mon_gpu_sub = _stat_col(mon, "GPU Usage",   "#44aaff")
+        self._mon_gpu_temp,  self._mon_gt_sub  = _stat_col(mon, "GPU Temp",    "#4488ff")
+        self._mon_gpu_power, self._mon_gp_sub  = _stat_col(mon, "GPU Power",   "#cc44ff")
+
+        # Fan RPM row
+        fan_row = tk.Frame(outer, bg=BG_CARD, pady=8, padx=14)
+        fan_row.pack(fill="x", pady=(0, 16))
+
+        f1 = tk.Frame(fan_row, bg=BG_CARD)
+        f1.pack(side="left", padx=(0, 32))
+        tk.Label(f1, text="Fan 1 (CPU)", font=("Segoe UI", 8),
+                 fg=TEXT_DIM, bg=BG_CARD).pack(anchor="w")
+        self._fan1_rpm_lbl  = tk.Label(f1, text="— RPM", font=("Segoe UI", 11, "bold"),
+                                        fg=ACCENT, bg=BG_CARD)
+        self._fan1_duty_lbl = tk.Label(f1, text="—%", font=("Segoe UI", 9),
+                                        fg=TEXT_DIM, bg=BG_CARD)
+        self._fan1_rpm_lbl.pack(anchor="w")
+        self._fan1_duty_lbl.pack(anchor="w")
+
+        f2 = tk.Frame(fan_row, bg=BG_CARD)
+        f2.pack(side="left")
+        tk.Label(f2, text="Fan 2 (GPU)", font=("Segoe UI", 8),
+                 fg=TEXT_DIM, bg=BG_CARD).pack(anchor="w")
+        self._fan2_rpm_lbl  = tk.Label(f2, text="— RPM", font=("Segoe UI", 11, "bold"),
+                                        fg=ACCENT2, bg=BG_CARD)
+        self._fan2_duty_lbl = tk.Label(f2, text="—%", font=("Segoe UI", 9),
+                                        fg=TEXT_DIM, bg=BG_CARD)
+        self._fan2_rpm_lbl.pack(anchor="w")
+        self._fan2_duty_lbl.pack(anchor="w")
+
+        # ── Fan mode cards ──
+        FAN_MODES = [
+            (keyboard.FAN_AUTO,   "Auto",   "Automatic thermal management",       "#44cc88"),
+            (keyboard.FAN_MAX,    "Max",    "100% fan speed always on",           "#ff4444"),
+            (keyboard.FAN_MAXQ,   "MaxQ",   "Quiet maximum (if supported)",       "#4488ff"),
+        ]
+
+        self._fan_btns = {}
+        current_fan = keyboard.fan_get_mode()
+
+        for mode_id, label, desc, color in FAN_MODES:
+            card = tk.Frame(outer, bg=BG_CARD, cursor="hand2",
+                            highlightbackground=BORDER, highlightthickness=1)
+            card.pack(fill="x", pady=4)
+            inner = tk.Frame(card, bg=BG_CARD, pady=8, padx=14)
+            inner.pack(fill="x")
+
+            tk.Frame(inner, bg=color, width=6).pack(side="left", fill="y", padx=(0, 12))
+
+            txt = tk.Frame(inner, bg=BG_CARD)
+            txt.pack(side="left", fill="both", expand=True)
+            tk.Label(txt, text=label, font=("Segoe UI", 11, "bold"),
+                     fg=TEXT, bg=BG_CARD, anchor="w").pack(fill="x")
+            tk.Label(txt, text=desc, font=("Segoe UI", 9),
+                     fg=TEXT_DIM, bg=BG_CARD, anchor="w").pack(fill="x")
+
+            dot = tk.Label(inner, text="●", font=("Segoe UI", 14), fg=color, bg=BG_CARD)
+            dot.pack(side="right", padx=8)
+            dot.pack_forget()
+
+            self._fan_btns[mode_id] = (card, dot, color)
+
+            for w in (card, inner, txt):
+                w.bind("<Button-1>", lambda e, m=mode_id: self._set_fan_mode(m))
+            for lbl_w in txt.winfo_children():
+                lbl_w.bind("<Button-1>", lambda e, m=mode_id: self._set_fan_mode(m))
+
+        self._set_fan_mode(current_fan, write=False)
+
+        tk.Frame(outer, bg=BORDER, height=1).pack(fill="x", pady=(14, 12))
+
+        # ── Offset slider ──
+        offset_frame = tk.Frame(outer, bg=BG_PANEL)
+        offset_frame.pack(fill="x", pady=(0, 8))
+        tk.Label(offset_frame, text="Speed Offset", font=("Segoe UI", 10),
+                 fg=TEXT_DIM, bg=BG_PANEL).pack(side="left", padx=(0, 10))
+        self._fan_offset_var = tk.IntVar(value=keyboard.fan_get_offset())
+        self._fan_offset_lbl = tk.Label(offset_frame,
+            text=f"{self._fan_offset_var.get()}%",
+            font=("Segoe UI", 9), fg=TEXT, bg=BG_PANEL, width=5)
+        tk.Scale(offset_frame, variable=self._fan_offset_var,
+                 from_=0, to=100, resolution=1, orient="horizontal", length=220,
+                 bg=BG_PANEL, fg=TEXT, highlightthickness=0,
+                 troughcolor=BG_CARD, activebackground=ACCENT,
+                 sliderrelief="flat", showvalue=False,
+                 command=self._on_fan_offset).pack(side="left")
+        self._fan_offset_lbl.pack(side="left", padx=(6, 0))
+
+        # ── Anti-dust button ──
+        tk.Button(outer, text="Run Anti-Dust Cycle",
+                  font=("Segoe UI", 10), bg="#1a0a24", fg=ACCENT2,
+                  bd=0, padx=16, pady=8, cursor="hand2",
+                  command=self._fan_antidust).pack(anchor="w", pady=(12, 0))
+
+    def _set_fan_mode(self, mode_id, write=True):
+        for mid, (card, dot, color) in self._fan_btns.items():
+            if mid == mode_id:
+                card.config(highlightbackground=color)
+                dot.pack(side="right", padx=8)
+            else:
+                card.config(highlightbackground=BORDER)
+                dot.pack_forget()
+        if write:
+            keyboard.fan_set_mode(mode_id)
+
+    def _on_fan_offset(self, val):
+        v = int(float(val))
+        self._fan_offset_lbl.config(text=f"{v}%")
+        keyboard.fan_set_offset(v)
+
+    def _fan_antidust(self):
+        keyboard.fan_antidust()
+
+    def _poll_fan_status(self):
+        try:
+            s = keyboard.fan_get_status()
+            self._fan1_rpm_lbl.config( text=f"{s['fan1_rpm']} RPM")
+            self._fan1_duty_lbl.config(text=f"{s['fan1_duty']}%")
+            self._fan2_rpm_lbl.config( text=f"{s['fan2_rpm']} RPM")
+            self._fan2_duty_lbl.config(text=f"{s['fan2_duty']}%")
+
+            # CPU temp from EC
+            cpu_t = s['cpu_temp']
+            self._mon_cpu_temp.config(text=f"{cpu_t}°C")
+            self._mon_ct_sub.config(
+                text="hot" if cpu_t > 85 else "warm" if cpu_t > 65 else "cool",
+                fg="#ff4444" if cpu_t > 85 else "#ff8844" if cpu_t > 65 else "#44cc88")
+        except Exception:
+            pass
+
+        try:
+            cpu_pct = get_cpu_usage()
+            self._mon_cpu_usage.config(text=f"{cpu_pct:.0f}%")
+            self._mon_cpu_sub.config(
+                text="high" if cpu_pct > 80 else "med" if cpu_pct > 40 else "idle",
+                fg="#ff4444" if cpu_pct > 80 else "#ff8844" if cpu_pct > 40 else "#44cc88")
+        except Exception:
+            pass
+
+        try:
+            g = get_gpu_stats()
+            if g["gpu_usage"] is not None:
+                self._mon_gpu_usage.config(text=f"{g['gpu_usage']}%")
+                self._mon_gpu_sub.config(
+                    text="high" if g['gpu_usage'] > 80 else "med" if g['gpu_usage'] > 40 else "idle",
+                    fg="#ff4444" if g['gpu_usage'] > 80 else "#4488ff" if g['gpu_usage'] > 40 else "#44cc88")
+            if g["gpu_temp"] is not None:
+                gt = g["gpu_temp"]
+                self._mon_gpu_temp.config(text=f"{gt}°C")
+                self._mon_gt_sub.config(
+                    text="hot" if gt > 85 else "warm" if gt > 65 else "cool",
+                    fg="#ff4444" if gt > 85 else "#4488ff" if gt > 65 else "#44cc88")
+            if g["gpu_power_w"] is not None:
+                self._mon_gpu_power.config(text=f"{g['gpu_power_w']}W")
+                self._mon_gp_sub.config(text="power draw")
+            else:
+                self._mon_gpu_usage.config(text="N/A")
+                self._mon_gpu_temp.config(text="N/A")
+                self._mon_gpu_power.config(text="N/A")
+                self._mon_gpu_sub.config(text="pynvml not found")
+        except Exception:
+            pass
+
+        self._fan_poll = self.root.after(2000, self._poll_fan_status)
+
+    # ── Settings Tab ──────────────────────────────────────────────────────────
+
+    def _build_settings_tab(self, parent):
+        outer = tk.Frame(parent, bg=BG_PANEL)
+        outer.pack(fill="both", expand=True, padx=20, pady=16)
+
+        tk.Label(outer, text="Settings", font=("Segoe UI", 13, "bold"),
+                 fg=TEXT, bg=BG_PANEL).pack(anchor="w", pady=(0, 16))
+
+        # ── Helper to build a toggle row ──────────────────────────────────────
+        def toggle_row(parent, label, desc, initial, on_toggle):
+            card = tk.Frame(parent, bg=BG_CARD,
+                            highlightbackground=BORDER, highlightthickness=1)
+            card.pack(fill="x", pady=5)
+            inner = tk.Frame(card, bg=BG_CARD, pady=10, padx=14)
+            inner.pack(fill="x")
+
+            txt = tk.Frame(inner, bg=BG_CARD)
+            txt.pack(side="left", fill="both", expand=True)
+            tk.Label(txt, text=label, font=("Segoe UI", 11, "bold"),
+                     fg=TEXT, bg=BG_CARD, anchor="w").pack(fill="x")
+            tk.Label(txt, text=desc, font=("Segoe UI", 9),
+                     fg=TEXT_DIM, bg=BG_CARD, anchor="w").pack(fill="x")
+
+            var = tk.BooleanVar(value=initial)
+
+            def _update_btn():
+                if var.get():
+                    btn.config(text="ON", bg=ACCENT, fg="#ffffff")
+                else:
+                    btn.config(text="OFF", bg=BG_PANEL, fg=TEXT_DIM)
+
+            def _toggle():
+                var.set(not var.get())
+                _update_btn()
+                on_toggle(var.get())
+
+            btn = tk.Button(inner, text="", font=("Segoe UI", 9, "bold"),
+                            width=6, bd=0, pady=4, cursor="hand2",
+                            command=_toggle)
+            btn.pack(side="right", padx=(8, 0))
+            _update_btn()
+            return var
+
+        # ── Boot Effect ───────────────────────────────────────────────────────
+        tk.Label(outer, text="Keyboard", font=("Segoe UI", 10),
+                 fg=TEXT_DIM, bg=BG_PANEL).pack(anchor="w", pady=(0, 6))
+
+        toggle_row(outer,
+            "Boot Effect",
+            "Show RGB animation when the laptop starts up",
+            initial=True,
+            on_toggle=lambda on: keyboard.override_boot_effect(not on)
+        )
+
+        # ── Sleep Timer ───────────────────────────────────────────────────────
+        timer_card = tk.Frame(outer, bg=BG_CARD,
+                              highlightbackground=BORDER, highlightthickness=1)
+        timer_card.pack(fill="x", pady=5)
+        timer_inner = tk.Frame(timer_card, bg=BG_CARD, pady=10, padx=14)
+        timer_inner.pack(fill="x")
+
+        txt = tk.Frame(timer_inner, bg=BG_CARD)
+        txt.pack(side="left", fill="both", expand=True)
+        tk.Label(txt, text="Sleep Timer",
+                 font=("Segoe UI", 11, "bold"), fg=TEXT, bg=BG_CARD, anchor="w").pack(fill="x")
+        tk.Label(txt, text="Turn off keyboard backlight after N seconds of inactivity (0 = never)",
+                 font=("Segoe UI", 9), fg=TEXT_DIM, bg=BG_CARD, anchor="w").pack(fill="x")
+
+        timer_right = tk.Frame(timer_inner, bg=BG_CARD)
+        timer_right.pack(side="right")
+
+        self._timer_var = tk.IntVar(value=0)
+        self._timer_lbl = tk.Label(timer_right, text="Off",
+                                    font=("Segoe UI", 10, "bold"), fg=ACCENT,
+                                    bg=BG_CARD, width=6)
+        self._timer_lbl.pack()
+
+        def _on_timer(val):
+            v = int(float(val))
+            if v == 0:
+                self._timer_lbl.config(text="Off", fg=TEXT_DIM)
+                keyboard.turn_sleep_timer_off()
+            else:
+                self._timer_lbl.config(text=f"{v}s", fg=ACCENT)
+                keyboard.set_sleep_timer(v)
+
+        tk.Scale(timer_right, variable=self._timer_var,
+                 from_=0, to=600, resolution=10,
+                 orient="horizontal", length=160,
+                 bg=BG_CARD, fg=TEXT, highlightthickness=0,
+                 troughcolor=BG_PANEL, activebackground=ACCENT,
+                 sliderrelief="flat", showvalue=False,
+                 command=_on_timer).pack()
+
+        tk.Frame(timer_right, bg=BG_CARD).pack()
+        tk.Label(timer_right, text="0          10min",
+                 font=("Segoe UI", 7), fg=TEXT_DIM, bg=BG_CARD).pack()
+
+        # ── Touchpad (placeholder until we get Touchpad.cs) ───────────────────
+        tk.Frame(outer, bg=BORDER, height=1).pack(fill="x", pady=(14, 10))
+        tk.Label(outer, text="Input", font=("Segoe UI", 10),
+                 fg=TEXT_DIM, bg=BG_PANEL).pack(anchor="w", pady=(0, 6))
+
+        toggle_row(outer,
+            "Touchpad",
+            "Toggle touchpad on/off  (Ctrl+Win+F24)",
+            initial=True,
+            on_toggle=lambda on: self._toggle_touchpad(on)
+        )
+
+    def _toggle_touchpad(self, enable: bool):
+        # Touchpad.cs uses user32.dll keybd_event to send Ctrl+Win+F24
+        # This is the standard Windows touchpad toggle — same as Fn+F1 on most laptops
+        # 'enable' param is ignored — it's always a toggle, matching the original source
+        try:
+            user32 = ctypes.WinDLL("user32.dll")
+            KEYDOWN, KEYUP = 0, 2
+            for vk in (17, 91, 135):   # Ctrl, Win, F24
+                user32.keybd_event(vk, 0, KEYDOWN, 0)
+            for vk in (17, 91, 135):
+                user32.keybd_event(vk, 0, KEYUP, 0)
+            print("[OK] Touchpad toggled")
+        except Exception as e:
+            print(f"[ERR] Touchpad toggle failed: {e}")
 
     def on_close(self):
         _stop_all()

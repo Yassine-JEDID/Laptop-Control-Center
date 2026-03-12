@@ -11,13 +11,62 @@ from typing import Callable
 
 
 class EffectThread:
+    # Number of frames per full cycle at speed=1.0
+    # At 100ms per frame this gives smooth enough animation
+    CYCLE_LEN = 120
+
     def __init__(self, effect: str, base_color: tuple, speed: float, callback: Callable):
         self.effect     = effect
         self.base_color = base_color
-        self.speed      = speed   # 0.1 = slow, 1.0 = normal, 3.0 = fast
+        self.speed      = speed
         self.callback   = callback
         self._running   = False
         self._thread    = None
+        self._frames    = []
+        self._build_frames()
+
+    def _build_frames(self):
+        """Precompute all frames for one full cycle."""
+        r, g, b = self.base_color
+        n = self.CYCLE_LEN
+        frames = []
+
+        if self.effect == "breathing":
+            for t in range(n):
+                f = (math.sin(t / n * 2 * math.pi) + 1) / 2
+                frames.append((int(r*f), int(g*f), int(b*f)))
+
+        elif self.effect == "wave_rgb":
+            for t in range(n):
+                a = t / n * 2 * math.pi
+                frames.append((
+                    int((math.sin(a)           + 1) / 2 * 255),
+                    int((math.sin(a + 2.094)   + 1) / 2 * 255),
+                    int((math.sin(a + 4.189)   + 1) / 2 * 255),
+                ))
+
+        elif self.effect == "fire":
+            for t in range(n):
+                a = t / n * 2 * math.pi
+                frames.append((
+                    min(255, int(200 + 55 * math.sin(a))),
+                    max(0,   int(60  + 40 * math.sin(a * 1.3))),
+                    0,
+                ))
+
+        elif self.effect == "ocean":
+            for t in range(n):
+                a = t / n * 2 * math.pi
+                frames.append((
+                    0,
+                    max(80,  int(120 + 80 * math.sin(a * 0.7))),
+                    min(255, int(180 + 75 * math.sin(a * 0.5 + 1))),
+                ))
+
+        else:
+            frames = [(r, g, b)]
+
+        self._frames = frames
 
     def start(self):
         self._running = True
@@ -31,33 +80,23 @@ class EffectThread:
             self._thread = None
 
     def _run(self):
-        t = 0
+        frames   = self._frames
+        n        = len(frames)
+        idx      = 0
+        last_spd = self.speed
+
         while self._running:
-            r, g, b = self.base_color
-            s = self.speed  # read live so slider updates take effect
-            if self.effect == "breathing":
-                f = (math.sin(t * 0.05 * s) + 1) / 2
-                r2, g2, b2 = int(r*f), int(g*f), int(b*f)
-            elif self.effect == "wave_rgb":
-                r2 = int((math.sin(t * 0.04 * s) + 1) / 2 * 255)
-                g2 = int((math.sin(t * 0.04 * s + 2.094) + 1) / 2 * 255)
-                b2 = int((math.sin(t * 0.04 * s + 4.189) + 1) / 2 * 255)
-            elif self.effect == "fire":
-                r2 = min(255, int(200 + 55 * math.sin(t * 0.1 * s)))
-                g2 = max(0,   int(60  + 40 * math.sin(t * 0.13 * s)))
-                b2 = 0
-            elif self.effect == "ocean":
-                r2 = 0
-                g2 = max(80,  int(120 + 80 * math.sin(t * 0.07 * s)))
-                b2 = min(255, int(180 + 75 * math.sin(t * 0.05 * s + 1)))
-            else:
-                r2, g2, b2 = r, g, b
+            # If speed changed, rebuild frames with same cycle length
+            # (speed just changes how fast we step through the array)
+            spd = self.speed
             try:
-                self.callback(r2, g2, b2)
+                self.callback(*frames[idx])
             except Exception:
                 pass
-            t += 1
-            time.sleep(0.03)
+
+            # Advance by speed — fractional steps via accumulator
+            idx = (idx + max(1, round(spd))) % n
+            time.sleep(0.1 / max(0.1, spd))
 
 
 class ScreenSamplerThread:
@@ -79,100 +118,98 @@ class ScreenSamplerThread:
     def __init__(self, callback: Callable):
         self.callback = callback
         self._running = False
+        self._active  = False
         self._thread  = None
 
     def start(self):
         self._running = True
+        self._active  = True
         self._thread  = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
 
     def stop(self):
         self._running = False
+        self._active  = False
         if self._thread:
             self._thread.join(timeout=1)
             self._thread = None
+
+    def _log_error(self, msg):
+        import os, sys, traceback
+        print(f"[ERR] {msg}")
+        try:
+            base = os.path.dirname(os.path.abspath(sys.executable))
+            with open(os.path.join(base, "screensync_error.log"), "a") as f:
+                f.write(msg + "\n")
+                traceback.print_exc(file=f)
+        except Exception:
+            pass
 
     def _run(self):
         try:
             import mss
             import numpy as np
         except ImportError as e:
-            print(f"[WARN] Missing package: {e}. Run: pip install mss numpy")
+            self._log_error(f"Missing package: {e}")
             return
 
         smooth_r = smooth_g = smooth_b = -1.0
         last_r   = last_g   = last_b   = -1
 
-        with mss.mss() as sct:
-            monitor = sct.monitors[1]
-            W = monitor["width"]
-            H = monitor["height"]
+        try:
+            with mss.mss() as sct:
+                monitor  = sct.monitors[1]
+                W        = monitor["width"]
+                H        = monitor["height"]
+                mx = int(W * 0.25); my = int(H * 0.25)
+                crop = {"left": monitor["left"] + mx, "top": monitor["top"] + my,
+                        "width": W - 2*mx, "height": H - 2*my}
 
-            # Pre-compute center crop region (stays constant)
-            margin_x = int(W * (1 - self.CROP) / 2)
-            margin_y = int(H * (1 - self.CROP) / 2)
-            crop_mon = {
-                "left":   monitor["left"] + margin_x,
-                "top":    monitor["top"]  + margin_y,
-                "width":  W - 2 * margin_x,
-                "height": H - 2 * margin_y,
-            }
+                while self._running:
+                    try:
+                        shot = sct.grab(crop)
+                        img  = np.frombuffer(shot.raw, dtype=np.uint8)
+                        img  = img.reshape((shot.height, shot.width, 4))
+                        img  = img[::3, ::3]
+                        r = img[:, :, 2].astype(np.int16)
+                        g = img[:, :, 1].astype(np.int16)
+                        b = img[:, :, 0].astype(np.int16)
 
-            while self._running:
-                try:
-                    # 1. Grab center crop only (faster than full screen)
-                    shot = sct.grab(crop_mon)
-                    img  = np.frombuffer(shot.raw, dtype=np.uint8)
-                    img  = img.reshape((shot.height, shot.width, 4))
+                        cmin   = np.minimum(np.minimum(r, g), b)
+                        cmax   = np.maximum(np.maximum(r, g), b)
+                        spread = cmax - cmin
+                        mask   = (cmax > 40) & (cmin < 215) & (spread > 30)
 
-                    # 2. Subsample every 3rd pixel
-                    img = img[::3, ::3, :3]          # shape: (h, w, BGR)
-                    r = img[:, :, 2].astype(np.int16)
-                    g = img[:, :, 1].astype(np.int16)
-                    b = img[:, :, 0].astype(np.int16)
+                        r_f = r[mask]; g_f = g[mask]; b_f = b[mask]
+                        if r_f.size == 0:
+                            r_f = r.ravel(); g_f = g.ravel(); b_f = b.ravel()
+                            sat_w = np.ones(r_f.shape, dtype=np.float32)
+                        else:
+                            # Weight by saturation so vivid colors dominate
+                            sat_w = (spread[mask]).astype(np.float32) + 1.0
 
-                    # 3. Filter black / white / grey
-                    cmin   = np.minimum(np.minimum(r, g), b)
-                    cmax   = np.maximum(np.maximum(r, g), b)
-                    spread = cmax - cmin
-                    mask   = (cmax > 40) & (cmin < 215) & (spread > 30)
+                        total    = sat_w.sum()
+                        target_r = int(np.dot(r_f.astype(np.float32), sat_w) / total)
+                        target_g = int(np.dot(g_f.astype(np.float32), sat_w) / total)
+                        target_b = int(np.dot(b_f.astype(np.float32), sat_w) / total)
 
-                    r_f = r[mask]; g_f = g[mask]; b_f = b[mask]
-                    if r_f.size == 0:                # fallback: just average everything
-                        r_f, g_f, b_f = r.ravel(), g.ravel(), b.ravel()
+                        if smooth_r < 0:
+                            smooth_r, smooth_g, smooth_b = float(target_r), float(target_g), float(target_b)
+                        else:
+                            smooth_r += (target_r - smooth_r) * self.LERP
+                            smooth_g += (target_g - smooth_g) * self.LERP
+                            smooth_b += (target_b - smooth_b) * self.LERP
 
-                    # 4. Quantize to 4-bit, pack, find dominant
-                    r4 = (r_f >> 4).astype(np.uint32)
-                    g4 = (g_f >> 4).astype(np.uint32)
-                    b4 = (b_f >> 4).astype(np.uint32)
-                    keys           = (r4 << 8) | (g4 << 4) | b4
-                    unique, counts = np.unique(keys, return_counts=True)
-                    dom            = unique[np.argmax(counts)]
+                        out_r, out_g, out_b = int(smooth_r), int(smooth_g), int(smooth_b)
+                        delta = abs(out_r - last_r) + abs(out_g - last_g) + abs(out_b - last_b)
+                        if delta >= self.THRESHOLD and self._active:
+                            last_r, last_g, last_b = out_r, out_g, out_b
+                            self.callback(out_r, out_g, out_b)
 
-                    dr = (dom >> 8) & 0xF
-                    dg = (dom >> 4) & 0xF
-                    db =  dom       & 0xF
-                    target_r = (dr << 4) | dr
-                    target_g = (dg << 4) | dg
-                    target_b = (db << 4) | db
+                    except Exception as e:
+                        self._log_error(f"Frame error: {e}")
 
-                    # 5. Exponential moving average (lerp)
-                    if smooth_r < 0:   # first frame — seed directly
-                        smooth_r, smooth_g, smooth_b = float(target_r), float(target_g), float(target_b)
-                    else:
-                        smooth_r += (target_r - smooth_r) * self.LERP
-                        smooth_g += (target_g - smooth_g) * self.LERP
-                        smooth_b += (target_b - smooth_b) * self.LERP
+                    time.sleep(0.1)
 
-                    out_r, out_g, out_b = int(smooth_r), int(smooth_g), int(smooth_b)
-
-                    # 6. Threshold gate — only send if color changed enough
-                    delta = abs(out_r - last_r) + abs(out_g - last_g) + abs(out_b - last_b)
-                    if delta >= self.THRESHOLD:
-                        last_r, last_g, last_b = out_r, out_g, out_b
-                        self.callback(out_r, out_g, out_b)
-
-                except Exception as e:
-                    print(f"Screen error: {e}")
-
-                time.sleep(0.1)
+        except Exception as e:
+            self._log_error(f"Screen sync crashed: {e}")

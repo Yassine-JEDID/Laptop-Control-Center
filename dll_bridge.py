@@ -3,51 +3,277 @@ dll_bridge.py
 -------------
 ctypes wrapper for InsydeDCHU.dll
 Exposes a singleton `keyboard` used throughout the app.
+
+Reverse-engineered from keyboardled_reverse C# source.
+
+IMPORTANT: InsydeDCHU.dll must be called from the main thread only.
+set_colour() and set_brightness() are safe to call from any thread —
+they post to tkinter's main loop if called from a background thread.
 """
 
 import ctypes
+import ctypes.wintypes
 import os
+import sys
+import threading
 
-DLL_PATH = os.path.join(os.path.dirname(__file__), "InsydeDCHU.dll")
+# Initialize COM on the main thread (STA) before loading the DLL.
+# InsydeDCHU.dll likely uses COM/WMI internally and requires this.
+try:
+    ctypes.windll.ole32.CoInitializeEx(None, 0)  # COINIT_APARTMENTTHREADED = 0
+except Exception:
+    pass
+
+_BASE    = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) or hasattr(sys, "__compiled__") else __file__))
+DLL_PATH = os.path.join(_BASE, "InsydeDCHU.dll")
+
+_main_thread_id = threading.main_thread().ident
+_tk_root        = None   # set by main_window after tk.Tk() is created
+_dll_lock       = threading.Lock()  # serialise ALL DLL calls, reads and writes
+
+
+def _ptr(arr):
+    return ctypes.cast(arr, ctypes.POINTER(ctypes.c_ubyte))
 
 
 class KeyboardDLL:
     def __init__(self):
-        self.dll = None
+        self.dll       = None
         self.available = False
+        self._pending  = None
         self._load()
 
     def _load(self):
         try:
             self.dll = ctypes.WinDLL(DLL_PATH)
-            self.dll.SetDCHU_Data.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_ubyte), ctypes.c_int]
-            self.dll.SetDCHU_Data.restype = ctypes.c_int
-            self.dll.WriteAppSettings.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_ubyte)]
-            self.dll.WriteAppSettings.restype = ctypes.c_int
-            self.dll.ReadAppSettings.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_ubyte)]
-            self.dll.ReadAppSettings.restype = ctypes.c_int
+            self.dll.SetDCHU_Data.argtypes       = [ctypes.c_int, ctypes.POINTER(ctypes.c_ubyte), ctypes.c_int]
+            self.dll.SetDCHU_Data.restype        = ctypes.c_int
+            self.dll.GetDCHU_Data_Buffer.argtypes= [ctypes.c_int, ctypes.POINTER(ctypes.c_ubyte)]
+            self.dll.GetDCHU_Data_Buffer.restype = ctypes.c_int
+            self.dll.GetDCHU_Data_Integer.argtypes=[ctypes.c_int, ctypes.POINTER(ctypes.c_int)]
+            self.dll.GetDCHU_Data_Integer.restype= ctypes.c_int
+            self.dll.WriteAppSettings.argtypes   = [ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_ubyte)]
+            self.dll.WriteAppSettings.restype    = ctypes.c_int
+            self.dll.ReadAppSettings.argtypes    = [ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_ubyte)]
+            self.dll.ReadAppSettings.restype     = ctypes.c_int
             self.available = True
             print("[OK] InsydeDCHU.dll loaded")
         except Exception as e:
             print(f"[DEMO] DLL not loaded: {e}")
+            print(f"[DEMO] Looked for DLL at: {DLL_PATH}")
+
+    # ── Thread-safe coalescing dispatcher ────────────────────────────────────
+    # set_colour is called at high frequency from effect/screen threads.
+    # We coalesce rapid calls so only the latest value hits the DLL,
+    # and always execute on the main thread.
+
+    def _on_main_thread(self):
+        return threading.current_thread().ident == _main_thread_id
+
+    def _dispatch(self, fn, *args):
+        """Call fn(*args) on the main thread. If already on main thread, call directly."""
+        if self._on_main_thread() or _tk_root is None:
+            fn(*args)
+        else:
+            _tk_root.after(0, lambda: fn(*args))
+
+    # ── Low-level helpers (main thread only) ──────────────────────────────────
+
+    def _set(self, cmd, *values):
+        if not self.available: return
+        with _dll_lock:
+            buf = (ctypes.c_ubyte * len(values))(*values)
+            self.dll.SetDCHU_Data(cmd, _ptr(buf), len(values))
+
+    def _write(self, page, offset, *values):
+        if not self.available: return
+        with _dll_lock:
+            buf = (ctypes.c_ubyte * len(values))(*values)
+            self.dll.WriteAppSettings(page, offset, len(values), _ptr(buf))
+
+    def _read(self, page, offset, length):
+        buf = (ctypes.c_ubyte * length)()
+        if self.available:
+            with _dll_lock:
+                self.dll.ReadAppSettings(page, offset, length, _ptr(buf))
+        return list(buf)
+
+    def _get_buf(self, cmd, length=256):
+        buf = (ctypes.c_ubyte * length)()
+        if self.available:
+            with _dll_lock:
+                self.dll.GetDCHU_Data_Buffer(cmd, _ptr(buf))
+        return list(buf)
+
+    def _get_int(self, cmd):
+        val = ctypes.c_int(0)
+        if self.available:
+            with _dll_lock:
+                self.dll.GetDCHU_Data_Integer(cmd, ctypes.byref(val))
+        return val.value
+
+    # ── Keyboard backlight ────────────────────────────────────────────────────
+    # set_colour is called at high frequency from effect threads (30fps).
+    # We coalesce: only the latest pending colour actually hits the DLL.
 
     def set_colour(self, r: int, g: int, b: int):
-        if not self.available:
+        self._pending = (r, g, b)
+        self._dispatch(self._flush_colour)
+
+    def _flush_colour(self):
+        if self._pending is None:
             return
-        buf = (ctypes.c_ubyte * 4)(g, r, b, 240)
-        self.dll.SetDCHU_Data(103, buf, 4)
-        rgb = (ctypes.c_ubyte * 3)(r, g, b)
-        self.dll.WriteAppSettings(2, 81, 3, ctypes.cast(rgb, ctypes.POINTER(ctypes.c_ubyte)))
-        mode = (ctypes.c_ubyte * 1)(8)
-        self.dll.WriteAppSettings(2, 32, 1, ctypes.cast(mode, ctypes.POINTER(ctypes.c_ubyte)))
+        r, g, b = self._pending
+        self._pending = None
+        self._set_colour_main(r, g, b)
+
+    def _set_colour_main(self, r: int, g: int, b: int):
+        self._set(103, g, r, b, 240)
+        self._write(2, 81, r, g, b)
+        self._write(2, 32, 8)
 
     def set_brightness(self, value: int):
-        if not self.available:
-            return
-        buf = (ctypes.c_ubyte * 4)(value, 0, 0, 244)
-        self.dll.SetDCHU_Data(103, buf, 4)
-        v = (ctypes.c_ubyte * 1)(value)
-        self.dll.WriteAppSettings(2, 35, 1, ctypes.cast(v, ctypes.POINTER(ctypes.c_ubyte)))
+        self._dispatch(self._set_brightness_main, value)
+
+    def _set_brightness_main(self, value: int):
+        self._set(103, value, 0, 0, 244)
+        self._write(2, 35, value)
+
+    def turn_on(self):
+        self._set(103, 0, 0, 0, 243)
+        self._write(2, 34, 0)
+
+    def turn_off(self):
+        self._set(103, 1, 0, 0, 243)
+        self._write(2, 34, 1)
+
+    def set_sleep_timer(self, seconds: int):
+        lo = seconds & 0xFF
+        hi = (seconds >> 8) & 0xFF
+        self._set(103, lo, hi, 0, 246)
+        self._write(2, 36, lo, hi)
+
+    def turn_sleep_timer_off(self):
+        self.set_sleep_timer(0)
+
+    def override_boot_effect(self, suppress: bool):
+        val = 1 if suppress else 0
+        self._set(103, val, 0, 0, 247)
+        self._write(2, 37, val)
+
+    # Hardware keyboard lighting modes (run on the EC chip, no Python loop)
+    HW_MODE_BREATH  = 1
+    HW_MODE_CYCLE   = 2
+    HW_MODE_RANDOM  = 3
+    HW_MODE_DANCE   = 4
+    HW_MODE_TEMPO   = 5
+    HW_MODE_FLASH   = 6
+    HW_MODE_WAVE    = 7
+
+    def set_hw_mode(self, mode: int):
+        self._set(103, mode, 0, 0, 0xF1)
+        self._write(2, 33, mode)
+
+    # ── Power modes ───────────────────────────────────────────────────────────
+    # From PowerMode.cs:
+    #   SetDCHU_Data(121, {value, 0, 0, 25}, 4)
+    #   WriteAppSettings(1, 1, 1, ref value)
+    #   ReadAppSettings(1, 1, 1, ref mode)  → current mode
+    #
+    # Enum: Quiet=0, Powersaving=1, Performance=2, Entertainment=3
+
+    POWER_QUIET         = 0
+    POWER_SAVING        = 1
+    POWER_PERFORMANCE   = 2
+    POWER_ENTERTAINMENT = 3
+
+    def set_power_mode(self, mode: int):
+        self._set(121, mode, 0, 0, 25)
+        self._write(1, 1, mode)
+
+    def get_power_mode(self) -> int:
+        return self._read(1, 1, 1)[0]
+
+    # ── Fan control ───────────────────────────────────────────────────────────
+
+    FAN_AUTO   = 0
+    FAN_MAX    = 1
+    FAN_MAXQ   = 5
+    FAN_CUSTOM = 6
+
+    def fan_set_mode(self, mode: int):
+        self._set(121, mode, 0, 0, 1)
+        self._write(4, 5, mode)
+
+    def fan_set_offset(self, offset: int):
+        self._set(121, offset, 0, 0, 14)
+        self._write(4, 7, offset)
+
+    def fan_antidust(self):
+        self._set(121, 1, 0, 0, 41)
+
+    def fan_set_custom(self, T1, D1, T2, D2, T3, D3):
+        self.fan_set_mode(self.FAN_CUSTOM)
+        buf = (ctypes.c_ubyte * 256)()
+        buf[2] = T2
+        buf[3] = round(D2 / 100.0 * 255)
+        buf[4] = T3
+        buf[5] = round(D3 / 100.0 * 255)
+        def slope(dD, dT): return round(dD / dT * 2.55 * 16) if dT else 0
+        R12 = slope(D2-D1, T2-T1); R23 = slope(D3-D2, T3-T2); R34 = slope(100-D3, 100-T3)
+        buf[14]=(R12>>8)&0xFF; buf[15]=R12&0xFF
+        buf[16]=(R23>>8)&0xFF; buf[17]=R23&0xFF
+        buf[18]=(R34>>8)&0xFF; buf[19]=R34&0xFF
+        if self.available:
+            self.dll.SetDCHU_Data(14, _ptr(buf), 256)
+
+    def fan_get_status(self) -> dict:
+        """
+        Returns live data for both fans from GetDCHU_Data_Buffer(12).
+        Buffer layout (reverse-engineered):
+          [2-3]  = fan1 raw RPM counter
+          [4-5]  = fan2 raw RPM counter
+          [16]   = fan1 duty (0-255)
+          [17]   = fan2 duty (0-255)
+          [18]   = CPU temp °C
+          [19]   = GPU temp °C
+        """
+        data = self._get_buf(12, 256)
+
+        def decode_rpm(hi, lo):
+            raw = lo + (hi << 8)
+            return round(60.0 / (5.56521739130435e-05 * raw) * 2.0) if raw else 0
+
+        return {
+            "fan1_rpm":  decode_rpm(data[2], data[3]),
+            "fan2_rpm":  decode_rpm(data[4], data[5]),
+            "fan1_duty": round(data[16] / 255.0 * 100),
+            "fan2_duty": round(data[17] / 255.0 * 100),
+            "cpu_temp":  data[18],
+            # GPU temp: byte[19] but 255 = invalid/not-ready, try [20] as fallback
+            "gpu_temp":  data[19] if data[19] != 255 else data[20],
+        }
+
+    def fan_get_mode(self) -> int:
+        return self._read(4, 5, 1)[0]
+
+    def fan_get_offset(self) -> int:
+        return self._read(4, 7, 1)[0]
+
+    # ── Capabilities ──────────────────────────────────────────────────────────
+
+    def get_capabilities(self) -> dict:
+        wmi16  = self._get_int(16)
+        wmi122 = self._get_int(122)
+        return {
+            "SupportPowerMode":       bool(wmi16  & 1),
+            "SupportFanSpeedSetting": bool(wmi16  & 128),
+            "SupportEnergySave":      bool(wmi16  & 256),
+            "FanSpeedSupport":        bool(wmi122 & 1),
+            "CustomFanSupport":       bool(wmi122 & 16),
+            "SupportAntiDust":        bool(wmi122 & 128),
+            "SupportFanOffset":       not bool(wmi122 & 1024),
+        }
 
 
 keyboard = KeyboardDLL()

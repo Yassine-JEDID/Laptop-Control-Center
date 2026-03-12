@@ -28,9 +28,12 @@
     <Compile Include="hotkeys.py">
       <Publish>True</Publish>
     </Compile>
+    <Compile Include="keyboard_view.py" />
     <Compile Include="main_window.py">
       <Publish>True</Publish>
     </Compile>
+    <Compile Include="monitor.py" />
+    <Compile Include="probe_temps.py" />
     <Compile Include="profiles.py">
       <Publish>True</Publish>
     </Compile>
@@ -42,6 +45,9 @@
     <Compile Include="InsydeDCHU.dll">
       <Publish>True</Publish>
     </Compile>
+  </ItemGroup>
+  <ItemGroup>
+    <Content Include="GigabyteControlCenter.spec" />
   </ItemGroup>
   <Import Project="$(MSBuildExtensionsPath32)\Microsoft\VisualStudio\v$(VisualStudioVersion)\Python Tools\Microsoft.PythonTools.targets" />
   <!-- Uncomment the CoreCompile target to enable the Build command in
