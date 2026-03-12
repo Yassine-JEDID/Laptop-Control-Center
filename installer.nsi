@@ -92,9 +92,9 @@ Section "Main" SecMain
   CreateShortcut  "$DESKTOP\${APP_NAME}.lnk" \
                   "$INSTDIR\${APP_EXE}" "" "$INSTDIR\${APP_EXE}" 0
 
-  ; Auto-start with Windows (optional — comment out if not wanted)
-  ; WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Run" \
-  ;             "${APP_NAME}" '"$INSTDIR\${APP_EXE}"'
+  ; Auto-start with Windows
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Run" \
+              "${APP_NAME}" '"$INSTDIR\${APP_EXE}"'
 
 SectionEnd
 
@@ -115,6 +115,6 @@ Section "Uninstall"
   DeleteRegKey HKLM "${REG_KEY}"
   DeleteRegValue HKLM "SOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers" \
                       "$INSTDIR\${APP_EXE}"
-  ; DeleteRegValue HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "${APP_NAME}"
+  DeleteRegValue HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "${APP_NAME}"
 
 SectionEnd

@@ -1,43 +1,24 @@
 ﻿"""
 hotkeys.py
 ----------
-Global AltGr+key keyboard shortcuts for KeyLight.
-Runs in a background thread via pynput.
+Global keyboard shortcuts for KeyLight.
 
-On Windows, AltGr is reported as alt_r + ctrl_r simultaneously.
-
-Shortcuts:
-  AltGr+S  → Screen Sync
-  AltGr+B  → Breathing
-  AltGr+W  → RGB Wave
-  AltGr+F  → Fire
-  AltGr+O  → Ocean
-  AltGr+X  → Static
-  AltGr+U  → Brightness +20
-  AltGr+D  → Brightness -20
-
-Usage:
-  from hotkeys import HotkeyManager
-  hk = HotkeyManager(on_effect=..., on_brightness=...)
-  hk.start()
-  ...
-  hk.stop()
+  Alt + Numpad *  → next effect
+  Alt + Numpad /  → previous effect
+  Alt + Numpad +  → brightness +20
+  Alt + Numpad -  → brightness -20
 """
 
 from typing import Callable
 
-
-# Virtual key codes
-COMBOS = {
-    83: "screen_sync",   # S
-    66: "breathing",     # B
-    87: "wave_rgb",      # W
-    70: "fire",          # F
-    79: "ocean",         # O
-    88: "static",        # X
-    85: "brightness+",   # U
-    68: "brightness-",   # D
-}
+EFFECTS = [
+    "static",
+    "breathing",
+    "wave_rgb",
+    "fire",
+    "ocean",
+    "screen_sync",
+]
 
 
 class HotkeyManager:
@@ -47,6 +28,13 @@ class HotkeyManager:
         self._on_effect     = on_effect
         self._on_brightness = on_brightness
         self._listener      = None
+        self._effect_idx    = 0
+
+    def set_effect_index(self, effect: str):
+        try:
+            self._effect_idx = EFFECTS.index(effect)
+        except ValueError:
+            pass
 
     def start(self):
         try:
@@ -54,26 +42,24 @@ class HotkeyManager:
 
             pressed = set()
 
-            def _altgr():
-                # Windows sends AltGr as right-Alt + right-Ctrl simultaneously
-                has_alt_r  = kb.Key.alt_r  in pressed
-                has_ctrl_r = kb.Key.ctrl_r in pressed
-                return has_alt_r and has_ctrl_r
+            def _alt():
+                return kb.Key.alt_l in pressed or kb.Key.alt in pressed
 
             def on_press(key):
                 pressed.add(key)
-                if not _altgr():
+                if not _alt():
                     return
                 vk = getattr(key, "vk", None)
-                if vk is None:
-                    return
-                action = COMBOS.get(vk)
-                if action == "brightness+":
+                if vk == 106:        # Numpad *
+                    self._effect_idx = (self._effect_idx + 1) % len(EFFECTS)
+                    self._on_effect(EFFECTS[self._effect_idx])
+                elif vk == 111:      # Numpad /
+                    self._effect_idx = (self._effect_idx - 1) % len(EFFECTS)
+                    self._on_effect(EFFECTS[self._effect_idx])
+                elif vk == 107:      # Numpad +
                     self._on_brightness(+20)
-                elif action == "brightness-":
+                elif vk == 109:      # Numpad -
                     self._on_brightness(-20)
-                elif action:
-                    self._on_effect(action)
 
             def on_release(key):
                 pressed.discard(key)
@@ -81,10 +67,10 @@ class HotkeyManager:
             self._listener = kb.Listener(on_press=on_press, on_release=on_release)
             self._listener.daemon = True
             self._listener.start()
-            print("[OK] Global hotkeys active (AltGr+key)")
+            print("[OK] Global hotkeys — Alt+Numpad */: cycle | Alt+Numpad +-: brightness")
 
         except ImportError:
-            print("[WARN] pynput not installed — hotkeys disabled. Run: pip install pynput")
+            print("[WARN] pynput not installed — hotkeys disabled.")
 
     def stop(self):
         if self._listener:

@@ -3,15 +3,26 @@ profiles.py
 -----------
 Save/load named color profiles to Documents/GigabyteControlCenter/
 Also persists the last used color/effect so it restores on startup.
+Also persists monitor gauge limits (CPU/GPU TDP, fan max RPM).
 """
 
 import json
 from pathlib import Path
 
 # Folder in Documents
-_FOLDER       = Path.home() / "Documents" / "GigabyteControlCenter"
-PROFILES_PATH = _FOLDER / "profiles.json"
+_FOLDER         = Path.home() / "Documents" / "GigabyteControlCenter"
+PROFILES_PATH   = _FOLDER / "profiles.json"
 LAST_STATE_PATH = _FOLDER / "last_state.json"
+SETTINGS_PATH   = _FOLDER / "settings.json"
+
+_DEFAULT_LIMITS = {
+    "cpu_power": 65,    # W
+    "cpu_temp":  100,   # °C
+    "gpu_power": 80,    # W
+    "gpu_temp":  100,   # °C
+    "fan1_rpm":  6000,  # RPM
+    "fan2_rpm":  6000,  # RPM
+}
 
 
 def _ensure_folder():
@@ -49,3 +60,30 @@ def save_last_state(r: int, g: int, b: int, brightness: int, effect):
         "brightness": brightness,
         "effect": effect,
     }, indent=2))
+
+
+def load_limits() -> dict:
+    """Returns gauge max values (TDP/RPM limits), with defaults for missing keys."""
+    limits = dict(_DEFAULT_LIMITS)
+    if SETTINGS_PATH.exists():
+        try:
+            saved = json.loads(SETTINGS_PATH.read_text())
+            for k in _DEFAULT_LIMITS:
+                if k in saved and isinstance(saved[k], (int, float)) and saved[k] > 0:
+                    limits[k] = saved[k]
+        except Exception:
+            pass
+    return limits
+
+
+def save_limits(limits: dict):
+    _ensure_folder()
+    # Merge with existing settings so we don't wipe other keys
+    existing = {}
+    if SETTINGS_PATH.exists():
+        try:
+            existing = json.loads(SETTINGS_PATH.read_text())
+        except Exception:
+            pass
+    existing.update({k: limits[k] for k in _DEFAULT_LIMITS if k in limits})
+    SETTINGS_PATH.write_text(json.dumps(existing, indent=2))

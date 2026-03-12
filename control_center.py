@@ -6,6 +6,12 @@ Closing the window minimizes to system tray.
 Tray menu includes quick effect switching.
 """
 
+# Disable Python 3.13 experimental JIT — it has a known bug that causes
+# fatal crashes ("_PyEval_EvalFrameDefault: Executing a cache") when
+# time.sleep is called inside threads that also use numpy.
+import os
+os.environ.setdefault("PYTHON_JIT", "0")
+
 import ctypes
 # Single instance check — if already running, bring window to front and exit.
 _mutex = ctypes.windll.kernel32.CreateMutexW(None, False, "GigabyteControlCenter_SingleInstance")
@@ -107,10 +113,70 @@ def _build_tray_menu():
     )
 
 
+def _resource_path(filename):
+    """Works both in dev and PyInstaller onedir."""
+    if hasattr(sys, "_MEIPASS"):
+        return os.path.join(sys._MEIPASS, filename)
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), filename)
+
+
+def _set_taskbar_icon(root):
+    """
+    Tell Windows to use our .ico for the taskbar thumbnail preview.
+    1. Set AppUserModelID so Windows treats the app as its own group.
+    2. Load the .ico via tkinter iconbitmap (gets 32x32 from ico).
+    3. Load the full .ico via ctypes SendMessage for the 48x48 taskbar preview.
+    """
+    try:
+        # Step 1 — own AppUserModelID (prevents inheriting python.exe icon)
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+            "YassineJEDID.GigabyteControlCenter.1.0"
+        )
+    except Exception:
+        pass
+
+    ico_path = _resource_path("rgboff.ico")
+    if not os.path.exists(ico_path):
+        return
+
+    try:
+        # Step 2 — tkinter window icon (title bar + taskbar button)
+        root.iconbitmap(ico_path)
+    except Exception:
+        pass
+
+    try:
+        # Step 3 — set both ICON_BIG (48px) and ICON_SMALL (16px) via WM_SETICON
+        # so the taskbar thumbnail preview shows the correct icon
+        WM_SETICON   = 0x0080
+        ICON_SMALL   = 0
+        ICON_BIG     = 1
+        IMAGE_ICON   = 1
+        LR_LOADFROMFILE  = 0x00000010
+        LR_DEFAULTSIZE   = 0x00000040
+
+        hicon_big = ctypes.windll.user32.LoadImageW(
+            None, ico_path, IMAGE_ICON,
+            48, 48, LR_LOADFROMFILE)
+        hicon_small = ctypes.windll.user32.LoadImageW(
+            None, ico_path, IMAGE_ICON,
+            16, 16, LR_LOADFROMFILE)
+
+        hwnd = ctypes.windll.user32.GetParent(root.winfo_id())
+        if hwnd == 0:
+            hwnd = root.winfo_id()
+
+        ctypes.windll.user32.SendMessageW(hwnd, WM_SETICON, ICON_BIG,   hicon_big)
+        ctypes.windll.user32.SendMessageW(hwnd, WM_SETICON, ICON_SMALL, hicon_small)
+    except Exception:
+        pass
+
+
 def main():
     global _root, _app, _icon
 
     _root = tk.Tk()
+    _set_taskbar_icon(_root)
     _app  = MainWindow(_root)
     _root.protocol("WM_DELETE_WINDOW", _on_close)
 

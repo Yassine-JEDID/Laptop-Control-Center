@@ -14,8 +14,8 @@ import math
 
 from dll_bridge    import keyboard
 import dll_bridge as _dll_bridge
-from threads       import EffectThread, ScreenSamplerThread
-from profiles      import load_profiles, save_profiles, load_last_state, save_last_state
+from threads       import EffectThread, ScreenSampler
+from profiles      import load_profiles, save_profiles, load_last_state, save_last_state, load_limits, save_limits
 from keyboard_view import KeyboardView
 from monitor       import get_cpu_usage, get_gpu_stats, nvml_available
 
@@ -289,7 +289,7 @@ class MainWindow:
 
         # Shortcut hint
         hint = tk.Label(self.root,
-            text="AltGr+S=ScreenSync  B=Breathing  W=Wave  F=Fire  O=Ocean  X=Static  U/D=Brightness",
+            text="Alt + Numpad */: cycle effect   Alt + Numpad +-: brightness",
             font=("Segoe UI", 8), fg=TEXT_DIM, bg=BG)
         hint.pack(fill="x", padx=20, pady=(0,2))
 
@@ -316,7 +316,7 @@ class MainWindow:
         self._build_effects_tab(effects_tab)
         self._build_profiles_tab(profiles_tab)
         self._build_power_tab(power_tab)
-        self._build_fan_tab(fan_tab)
+        self._build_fan_tab(self._make_scrollable(fan_tab))
         self._build_settings_tab(settings_tab)
 
         self._nb         = nb
@@ -353,6 +353,44 @@ class MainWindow:
             self._poll_power_mode()
         elif tab is self._fan_tab:
             self._poll_fan_status()
+
+    def _make_scrollable(self, parent):
+        """
+        Wraps a tab frame in a Canvas+Scrollbar so content can scroll.
+        Returns the inner frame to pack widgets into.
+        """
+        canvas = tk.Canvas(parent, bg=BG_PANEL, highlightthickness=0)
+        sb     = tk.Scrollbar(parent, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=sb.set)
+
+        sb.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True)
+
+        inner = tk.Frame(canvas, bg=BG_PANEL)
+        win_id = canvas.create_window((0, 0), window=inner, anchor="nw")
+
+        def _on_resize(e):
+            canvas.itemconfig(win_id, width=e.width)
+        canvas.bind("<Configure>", _on_resize)
+
+        def _on_content_change(e):
+            canvas.configure(scrollregion=canvas.bbox("all"))
+        inner.bind("<Configure>", _on_content_change)
+
+        # Mouse wheel — bind on canvas and inner frame
+        def _on_wheel(e):
+            canvas.yview_scroll(int(-1 * (e.delta / 120)), "units")
+        canvas.bind("<MouseWheel>", _on_wheel)
+        inner.bind("<MouseWheel>", _on_wheel)
+
+        # Also bind on all children as they're created
+        def _bind_wheel(widget):
+            widget.bind("<MouseWheel>", _on_wheel)
+            for child in widget.winfo_children():
+                _bind_wheel(child)
+        inner.bind("<Map>", lambda e: _bind_wheel(inner))
+
+        return inner
 
     # ── Color Tab ─────────────────────────────────────────────────────────────
 
@@ -486,12 +524,12 @@ class MainWindow:
                  fg=TEXT, bg=BG_PANEL).pack(anchor="w", pady=(0,16))
 
         EFFECTS = [
-            ("Screen Sync", "screen_sync", "Dominant color from center of screen  [AltGr+S]", True),
-            ("Breathing",   "breathing",   "Pulses with your chosen color  [AltGr+B]",         False),
-            ("RGB Wave",    "wave_rgb",    "Full spectrum cycle  [AltGr+W]",                    False),
-            ("Fire",        "fire",        "Warm flickering flame  [AltGr+F]",                  False),
-            ("Ocean",       "ocean",       "Cool shifting tides  [AltGr+O]",                    False),
-            ("Static",      "static",      "Solid color, no animation  [AltGr+X]",              False),
+            ("Screen Sync", "screen_sync", "Dominant color from center of screen", True),
+            ("Breathing",   "breathing",   "Pulses with your chosen color",         False),
+            ("RGB Wave",    "wave_rgb",    "Full spectrum cycle",                    False),
+            ("Fire",        "fire",        "Warm flickering flame",                  False),
+            ("Ocean",       "ocean",       "Cool shifting tides",                    False),
+            ("Static",      "static",      "Solid color, no animation",              False),
         ]
 
         self._effect_btns = {}
@@ -569,6 +607,10 @@ class MainWindow:
         self._deactivate_all_cards()
         _state["active_effect"] = key
 
+        # Keep hotkey cycle index in sync
+        if hasattr(self, "_hotkeys"):
+            self._hotkeys.set_effect_index(key)
+
         if key == "static":
             return
 
@@ -582,8 +624,7 @@ class MainWindow:
         dot.pack(side="right")
 
         if key == "screen_sync":
-            t = ScreenSamplerThread(
-                lambda r,g,b: self.root.after(0, lambda r=r,g=g,b=b: self._on_screen_color(r,g,b)))
+            t = ScreenSampler(self.root, self._on_screen_color)
             t.start()
             _state["screen_thread"] = t
         else:
@@ -790,71 +831,76 @@ class MainWindow:
         outer = tk.Frame(parent, bg=BG_PANEL)
         outer.pack(fill="both", expand=True, padx=20, pady=16)
 
-        tk.Label(outer, text="Fan Control", font=("Segoe UI", 13, "bold"),
+        tk.Label(outer, text="Fan & Thermals", font=("Segoe UI", 13, "bold"),
                  fg=TEXT, bg=BG_PANEL).pack(anchor="w", pady=(0, 4))
-        tk.Label(outer, text="Controls fan mode and speed via the EC chip.",
+        tk.Label(outer, text="Live monitoring + fan mode control via EC chip.",
                  font=("Segoe UI", 9), fg=TEXT_DIM, bg=BG_PANEL).pack(anchor="w", pady=(0, 14))
 
-        tk.Frame(outer, bg=BORDER, height=1).pack(fill="x", pady=(0, 16))
+        tk.Frame(outer, bg=BORDER, height=1).pack(fill="x", pady=(0, 12))
 
         # ── Monitoring panel ──────────────────────────────────────────────────
-        mon = tk.Frame(outer, bg=BG_CARD, pady=12, padx=14)
+        from monitor import get_cpu_name, get_gpu_name
+        cpu_name = get_cpu_name()
+        gpu_name = get_gpu_name()
+
+        self._limits = load_limits()
+
+        mon = tk.Frame(outer, bg=BG_CARD, pady=10, padx=14)
         mon.pack(fill="x", pady=(0, 16))
 
-        def _stat_col(parent, title, color):
-            f = tk.Frame(parent, bg=BG_CARD)
-            f.pack(side="left", expand=True, fill="x")
-            tk.Label(f, text=title, font=("Segoe UI", 8),
-                     fg=TEXT_DIM, bg=BG_CARD).pack(anchor="w")
-            val_lbl = tk.Label(f, text="—", font=("Segoe UI", 13, "bold"),
-                               fg=color, bg=BG_CARD)
-            val_lbl.pack(anchor="w")
-            sub_lbl = tk.Label(f, text="", font=("Segoe UI", 8),
-                               fg=TEXT_DIM, bg=BG_CARD)
-            sub_lbl.pack(anchor="w")
-            return val_lbl, sub_lbl
+        BAR_W = 200
+        BAR_H = 10
 
-        self._mon_cpu_usage, self._mon_cpu_sub = _stat_col(mon, "CPU Usage",   "#ff8844")
-        self._mon_cpu_temp,  self._mon_ct_sub  = _stat_col(mon, "CPU Temp",    "#ff5533")
-        self._mon_gpu_usage, self._mon_gpu_sub = _stat_col(mon, "GPU Usage",   "#44aaff")
-        self._mon_gpu_temp,  self._mon_gt_sub  = _stat_col(mon, "GPU Temp",    "#4488ff")
-        self._mon_gpu_power, self._mon_gp_sub  = _stat_col(mon, "GPU Power",   "#cc44ff")
+        def _gauge_row(parent, title, color, unit="", max_val=100):
+            row = tk.Frame(parent, bg=BG_CARD, pady=3)
+            row.pack(fill="x")
+            tk.Label(row, text=title, font=("Segoe UI", 8), fg=TEXT_DIM,
+                     bg=BG_CARD, width=14, anchor="w").pack(side="left")
+            c = tk.Canvas(row, width=BAR_W, height=BAR_H,
+                          bg="#1a1228", highlightthickness=0)
+            c.pack(side="left", padx=(4, 8))
+            bar = c.create_rectangle(0, 0, 0, BAR_H, fill=color, width=0)
+            val = tk.Label(row, text="—", font=("Segoe UI", 9, "bold"),
+                           fg=color, bg=BG_CARD, width=9, anchor="w")
+            val.pack(side="left")
+            return c, bar, val, max_val, color, unit
 
-        # Fan RPM row
-        fan_row = tk.Frame(outer, bg=BG_CARD, pady=8, padx=14)
-        fan_row.pack(fill="x", pady=(0, 16))
+        def _section_header(parent, title, subtitle, color):
+            row = tk.Frame(parent, bg=BG_CARD)
+            row.pack(fill="x", pady=(4, 2))
+            tk.Label(row, text=title, font=("Segoe UI", 9, "bold"),
+                     fg=TEXT, bg=BG_CARD).pack(side="left")
+            tk.Label(row, text=f"  {subtitle}", font=("Segoe UI", 8),
+                     fg=color, bg=BG_CARD).pack(side="left")
 
-        f1 = tk.Frame(fan_row, bg=BG_CARD)
-        f1.pack(side="left", padx=(0, 32))
-        tk.Label(f1, text="Fan 1 (CPU)", font=("Segoe UI", 8),
-                 fg=TEXT_DIM, bg=BG_CARD).pack(anchor="w")
-        self._fan1_rpm_lbl  = tk.Label(f1, text="— RPM", font=("Segoe UI", 11, "bold"),
-                                        fg=ACCENT, bg=BG_CARD)
-        self._fan1_duty_lbl = tk.Label(f1, text="—%", font=("Segoe UI", 9),
-                                        fg=TEXT_DIM, bg=BG_CARD)
-        self._fan1_rpm_lbl.pack(anchor="w")
-        self._fan1_duty_lbl.pack(anchor="w")
+        self._gauges = {}
+        def _reg(key, *args): self._gauges[key] = _gauge_row(*args)
 
-        f2 = tk.Frame(fan_row, bg=BG_CARD)
-        f2.pack(side="left")
-        tk.Label(f2, text="Fan 2 (GPU)", font=("Segoe UI", 8),
-                 fg=TEXT_DIM, bg=BG_CARD).pack(anchor="w")
-        self._fan2_rpm_lbl  = tk.Label(f2, text="— RPM", font=("Segoe UI", 11, "bold"),
-                                        fg=ACCENT2, bg=BG_CARD)
-        self._fan2_duty_lbl = tk.Label(f2, text="—%", font=("Segoe UI", 9),
-                                        fg=TEXT_DIM, bg=BG_CARD)
-        self._fan2_rpm_lbl.pack(anchor="w")
-        self._fan2_duty_lbl.pack(anchor="w")
+        _section_header(mon, "CPU", cpu_name, "#ff8844")
+        _reg("cpu_usage", mon, "Usage",  "#ff8844", "%",    100)
+        _reg("cpu_temp",  mon, "Temp",   "#ff5533", "°C",   self._limits.get("cpu_temp",  100))
+        _reg("cpu_power", mon, "Power",  "#ffaa22", "W",    self._limits.get("cpu_power", 65))
+        _reg("fan1_rpm",  mon, "Fan",    ACCENT,    " RPM", self._limits.get("fan1_rpm",  6000))
+
+        tk.Frame(mon, bg=BORDER, height=1).pack(fill="x", pady=(8, 4))
+
+        _section_header(mon, "GPU", gpu_name, "#44aaff")
+        _reg("gpu_usage", mon, "Usage",  "#44aaff", "%",    100)
+        _reg("gpu_temp",  mon, "Temp",   "#4488ff", "°C",   self._limits.get("gpu_temp",  100))
+        _reg("gpu_power", mon, "Power",  "#cc44ff", "W",    self._limits.get("gpu_power", 80))
+        _reg("fan2_rpm",  mon, "Fan",    ACCENT2,   " RPM", self._limits.get("fan2_rpm",  6000))
 
         # ── Fan mode cards ──
         FAN_MODES = [
-            (keyboard.FAN_AUTO,   "Auto",   "Automatic thermal management",       "#44cc88"),
-            (keyboard.FAN_MAX,    "Max",    "100% fan speed always on",           "#ff4444"),
-            (keyboard.FAN_MAXQ,   "MaxQ",   "Quiet maximum (if supported)",       "#4488ff"),
+            (keyboard.FAN_AUTO, "Auto", "Automatic thermal management", "#44cc88"),
+            (keyboard.FAN_MAX,  "Max",  "100% fan speed always on",     "#ff4444"),
         ]
 
         self._fan_btns = {}
-        current_fan = keyboard.fan_get_mode()
+        try:
+            current_fan = keyboard.fan_get_mode()
+        except Exception:
+            current_fan = keyboard.FAN_AUTO
 
         for mode_id, label, desc, color in FAN_MODES:
             card = tk.Frame(outer, bg=BG_CARD, cursor="hand2",
@@ -885,30 +931,6 @@ class MainWindow:
 
         self._set_fan_mode(current_fan, write=False)
 
-        tk.Frame(outer, bg=BORDER, height=1).pack(fill="x", pady=(14, 12))
-
-        # ── Offset slider ──
-        offset_frame = tk.Frame(outer, bg=BG_PANEL)
-        offset_frame.pack(fill="x", pady=(0, 8))
-        tk.Label(offset_frame, text="Speed Offset", font=("Segoe UI", 10),
-                 fg=TEXT_DIM, bg=BG_PANEL).pack(side="left", padx=(0, 10))
-        self._fan_offset_var = tk.IntVar(value=keyboard.fan_get_offset())
-        self._fan_offset_lbl = tk.Label(offset_frame,
-            text=f"{self._fan_offset_var.get()}%",
-            font=("Segoe UI", 9), fg=TEXT, bg=BG_PANEL, width=5)
-        tk.Scale(offset_frame, variable=self._fan_offset_var,
-                 from_=0, to=100, resolution=1, orient="horizontal", length=220,
-                 bg=BG_PANEL, fg=TEXT, highlightthickness=0,
-                 troughcolor=BG_CARD, activebackground=ACCENT,
-                 sliderrelief="flat", showvalue=False,
-                 command=self._on_fan_offset).pack(side="left")
-        self._fan_offset_lbl.pack(side="left", padx=(6, 0))
-
-        # ── Anti-dust button ──
-        tk.Button(outer, text="Run Anti-Dust Cycle",
-                  font=("Segoe UI", 10), bg="#1a0a24", fg=ACCENT2,
-                  bd=0, padx=16, pady=8, cursor="hand2",
-                  command=self._fan_antidust).pack(anchor="w", pady=(12, 0))
 
     def _set_fan_mode(self, mode_id, write=True):
         for mid, (card, dot, color) in self._fan_btns.items():
@@ -921,65 +943,79 @@ class MainWindow:
         if write:
             keyboard.fan_set_mode(mode_id)
 
-    def _on_fan_offset(self, val):
-        v = int(float(val))
-        self._fan_offset_lbl.config(text=f"{v}%")
-        keyboard.fan_set_offset(v)
-
-    def _fan_antidust(self):
-        keyboard.fan_antidust()
+    def _update_gauge(self, key, value):
+        """Update a gauge bar and value label. value=None shows '—'."""
+        if key not in self._gauges:
+            return
+        c, bar, val_lbl, max_val, color, unit = self._gauges[key]
+        if value is None:
+            val_lbl.config(text="—")
+            c.coords(bar, 0, 0, 0, 10)
+            return
+        pct   = max(0.0, min(1.0, value / max_val))
+        bar_w = int(pct * 180)
+        # Bar fill shifts color as load rises — value label stays static
+        if pct < 0.6:
+            fill = color
+        elif pct < 0.85:
+            fill = "#ff8844"
+        else:
+            fill = "#ff3333"
+        c.coords(bar, 0, 0, bar_w, 10)
+        c.itemconfig(bar, fill=fill)
+        # Value label color never changes
+        val_lbl.config(text=f"{value}{unit}")
 
     def _poll_fan_status(self):
-        try:
-            s = keyboard.fan_get_status()
-            self._fan1_rpm_lbl.config( text=f"{s['fan1_rpm']} RPM")
-            self._fan1_duty_lbl.config(text=f"{s['fan1_duty']}%")
-            self._fan2_rpm_lbl.config( text=f"{s['fan2_rpm']} RPM")
-            self._fan2_duty_lbl.config(text=f"{s['fan2_duty']}%")
+        import threading
+        def _fetch():
+            results = {}
+            # EC chip — fans + CPU temp
+            try:
+                s = keyboard.fan_get_status()
+                results["fan1_rpm"]  = s.get("fan1_rpm")
+                results["fan2_rpm"]  = s.get("fan2_rpm")
+                results["fan1_duty"] = s.get("fan1_duty")
+                results["fan2_duty"] = s.get("fan2_duty")
+                results["cpu_temp"]  = s.get("cpu_temp")
+            except Exception:
+                pass
+            # CPU usage
+            try:
+                results["cpu_usage"] = get_cpu_usage()
+            except Exception:
+                pass
+            # GPU (pynvml)
+            try:
+                g = get_gpu_stats()
+                results["gpu_usage"] = g.get("gpu_usage")
+                results["gpu_temp"]  = g.get("gpu_temp")
+                results["gpu_power"] = g.get("gpu_power_w")
+            except Exception:
+                pass
+            # CPU power via psutil (package power if available)
+            try:
+                import psutil
+                bat = psutil.sensors_battery()
+                # fallback — not ideal but available without WMI
+            except Exception:
+                pass
+            self.root.after(0, lambda: self._apply_poll(results))
 
-            # CPU temp from EC
-            cpu_t = s['cpu_temp']
-            self._mon_cpu_temp.config(text=f"{cpu_t}°C")
-            self._mon_ct_sub.config(
-                text="hot" if cpu_t > 85 else "warm" if cpu_t > 65 else "cool",
-                fg="#ff4444" if cpu_t > 85 else "#ff8844" if cpu_t > 65 else "#44cc88")
-        except Exception:
-            pass
-
-        try:
-            cpu_pct = get_cpu_usage()
-            self._mon_cpu_usage.config(text=f"{cpu_pct:.0f}%")
-            self._mon_cpu_sub.config(
-                text="high" if cpu_pct > 80 else "med" if cpu_pct > 40 else "idle",
-                fg="#ff4444" if cpu_pct > 80 else "#ff8844" if cpu_pct > 40 else "#44cc88")
-        except Exception:
-            pass
-
-        try:
-            g = get_gpu_stats()
-            if g["gpu_usage"] is not None:
-                self._mon_gpu_usage.config(text=f"{g['gpu_usage']}%")
-                self._mon_gpu_sub.config(
-                    text="high" if g['gpu_usage'] > 80 else "med" if g['gpu_usage'] > 40 else "idle",
-                    fg="#ff4444" if g['gpu_usage'] > 80 else "#4488ff" if g['gpu_usage'] > 40 else "#44cc88")
-            if g["gpu_temp"] is not None:
-                gt = g["gpu_temp"]
-                self._mon_gpu_temp.config(text=f"{gt}°C")
-                self._mon_gt_sub.config(
-                    text="hot" if gt > 85 else "warm" if gt > 65 else "cool",
-                    fg="#ff4444" if gt > 85 else "#4488ff" if gt > 65 else "#44cc88")
-            if g["gpu_power_w"] is not None:
-                self._mon_gpu_power.config(text=f"{g['gpu_power_w']}W")
-                self._mon_gp_sub.config(text="power draw")
-            else:
-                self._mon_gpu_usage.config(text="N/A")
-                self._mon_gpu_temp.config(text="N/A")
-                self._mon_gpu_power.config(text="N/A")
-                self._mon_gpu_sub.config(text="pynvml not found")
-        except Exception:
-            pass
-
+        threading.Thread(target=_fetch, daemon=True).start()
         self._fan_poll = self.root.after(2000, self._poll_fan_status)
+
+    def _apply_poll(self, r):
+        """Apply fetched monitoring data to gauges (always on main thread)."""
+        self._update_gauge("fan1_rpm",  r.get("fan1_rpm"))
+        self._update_gauge("fan2_rpm",  r.get("fan2_rpm"))
+        self._update_gauge("cpu_temp",  r.get("cpu_temp"))
+        self._update_gauge("cpu_usage", r.get("cpu_usage"))
+        self._update_gauge("gpu_usage", r.get("gpu_usage"))
+        self._update_gauge("gpu_temp",  r.get("gpu_temp"))
+        self._update_gauge("gpu_power", r.get("gpu_power"))
+        # cpu_power — not yet available, show dash
+        self._update_gauge("cpu_power", None)
 
     # ── Settings Tab ──────────────────────────────────────────────────────────
 
