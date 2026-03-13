@@ -20,8 +20,8 @@ _DEFAULT_LIMITS = {
     "cpu_temp":  100,   # °C
     "gpu_power": 80,    # W
     "gpu_temp":  100,   # °C
-    "fan1_rpm":  6000,  # RPM
-    "fan2_rpm":  6000,  # RPM
+    "CPU_FAN_rpm":  6000,  # RPM
+    "GPU_FAN_rpm":  6000,  # RPM
 }
 
 

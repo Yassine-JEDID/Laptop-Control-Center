@@ -1,14 +1,14 @@
 # -*- mode: python ; coding: utf-8 -*-
 
-block_cipher = None
-
 a = Analysis(
     ['control_center.py'],
     pathex=[],
     binaries=[
         ('InsydeDCHU.dll', '.'),
     ],
-    datas=[],
+    datas=[
+        ('rgboff.ico', '.'),
+    ],
     hiddenimports=[
         'pystray._win32',
         'pynput.keyboard._win32',
@@ -19,6 +19,8 @@ a = Analysis(
         'mss.windows',
         'numpy',
         'collections.abc',
+        'psutil',
+        'pynvml',
     ],
     hookspath=[],
     hooksconfig={},
@@ -39,11 +41,10 @@ a = Analysis(
     ],
     win_no_prefer_redirects=False,
     win_private_assemblies=False,
-    cipher=block_cipher,
     noarchive=False,
 )
 
-pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
+pyz = PYZ(a.pure)
 
 exe = EXE(
     pyz,
@@ -62,7 +63,6 @@ exe = EXE(
     entitlements_file=None,
     icon='rgboff.ico',
     uac_admin=True,
-    version_info=None,
 )
 
 coll = COLLECT(

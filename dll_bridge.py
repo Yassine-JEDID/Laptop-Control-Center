@@ -231,10 +231,10 @@ class KeyboardDLL:
         """
         Returns live data for both fans from GetDCHU_Data_Buffer(12).
         Buffer layout (reverse-engineered):
-          [2-3]  = fan1 raw RPM counter
-          [4-5]  = fan2 raw RPM counter
-          [16]   = fan1 duty (0-255)
-          [17]   = fan2 duty (0-255)
+          [2-3]  = CPU_FAN raw RPM counter
+          [4-5]  = GPU_FAN raw RPM counter
+          [16]   = CPU_FAN duty (0-255)
+          [17]   = GPU_FAN duty (0-255)
           [18]   = CPU temp °C
           [19]   = GPU temp °C
         """
@@ -245,10 +245,10 @@ class KeyboardDLL:
             return round(60.0 / (5.56521739130435e-05 * raw) * 2.0) if raw else 0
 
         return {
-            "fan1_rpm":  decode_rpm(data[2], data[3]),
-            "fan2_rpm":  decode_rpm(data[4], data[5]),
-            "fan1_duty": round(data[16] / 255.0 * 100),
-            "fan2_duty": round(data[17] / 255.0 * 100),
+            "CPU_FAN_rpm":  decode_rpm(data[2], data[3]),
+            "GPU_FAN_rpm":  decode_rpm(data[4], data[5]),
+            "CPU_FAN_duty": round(data[16] / 255.0 * 100),
+            "GPU_FAN_duty": round(data[17] / 255.0 * 100),
             "cpu_temp":  data[18],
             # GPU temp: byte[19] but 255 = invalid/not-ready, try [20] as fallback
             "gpu_temp":  data[19] if data[19] != 255 else data[20],

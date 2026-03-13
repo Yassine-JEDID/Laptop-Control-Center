@@ -58,7 +58,7 @@ def _thread_excepthook(args):
     _crash_log(args.exc_type, args.exc_value, args.exc_traceback)
 
 threading.excepthook = _thread_excepthook
-
+    
 _root = None
 _app  = None
 _icon = None

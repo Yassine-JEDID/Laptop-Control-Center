@@ -12,12 +12,12 @@ Global keyboard shortcuts for KeyLight.
 from typing import Callable
 
 EFFECTS = [
-    "static",
-    "breathing",
+    "screen_sync",
     "wave_rgb",
+    "breathing",
     "fire",
     "ocean",
-    "screen_sync",
+    "static",
 ]
 
 
