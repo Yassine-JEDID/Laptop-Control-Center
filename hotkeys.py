@@ -1,7 +1,7 @@
 ﻿"""
 hotkeys.py
 ----------
-Global keyboard shortcuts for KeyLight.
+Global keyboard shortcuts for Control Center.
 
   Alt + Numpad *  → next effect
   Alt + Numpad /  → previous effect

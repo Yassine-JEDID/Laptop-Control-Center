@@ -1,7 +1,7 @@
 """
 main_window.py
 --------------
-KeyLight UI — sidebar navigation, no ttk notebook.
+Control Center UI — sidebar navigation, no ttk notebook.
 """
 
 import tkinter as tk
@@ -21,13 +21,13 @@ BG        = "#0f0f12"
 BG_PANEL  = "#13131a"
 BG_CARD   = "#1a1a24"
 BG_HOVER  = "#202030"
-ACCENT    = "#c084fc"      # soft purple
+ACCENT    = "#00ccff"      # sky blue
 ACCENT2   = "#f472b6"      # pink
-ACCENT3   = "#38bdf8"      # sky blue
+ACCENT3   = "#76B900"      # sky blue
 TEXT      = "#f1f0f5"
 TEXT_DIM  = "#6b6880"
 BORDER    = "#262636"
-SIDEBAR_W = 180
+SIDEBAR_W = 250
 WIN_W     = 900
 WIN_H     = 660
 
@@ -168,7 +168,7 @@ class MainWindow:
         self._power_poll   = None
         self._fan_poll     = None
 
-        root.title("KeyLight")
+        root.title("Control Center")
         root.geometry(f"{WIN_W}x{WIN_H}")
         root.minsize(WIN_W, WIN_H)
         root.configure(bg=BG)
@@ -194,11 +194,11 @@ class MainWindow:
         self._sidebar.pack_propagate(False)
 
         # Logo
-        logo = tk.Frame(self._sidebar, bg=BG_PANEL, pady=24)
+        logo = tk.Frame(self._sidebar, bg=BG_PANEL, pady=20)
         logo.pack(fill="x")
-        tk.Label(logo, text="KEY", font=("Consolas", 18, "bold"),
+        tk.Label(logo, text="Control", font=("Segoe Script", 18, "bold"),
                  fg=ACCENT, bg=BG_PANEL).pack(side="left", padx=(20,0))
-        tk.Label(logo, text="LIGHT", font=("Consolas", 18, "bold"),
+        tk.Label(logo, text="Center", font=("Segoe Script", 18, "bold"),
                  fg=ACCENT2, bg=BG_PANEL).pack(side="left")
 
         if not keyboard.available:
@@ -228,7 +228,7 @@ class MainWindow:
 
         # Shortcut hint at bottom of sidebar
         tk.Frame(self._sidebar, bg=BG_PANEL).pack(fill="both", expand=True)
-        tk.Label(self._sidebar, text="Alt+Num */  cycle\nAlt+Num +-  bright",
+        tk.Label(self._sidebar, text=" Alt + (*) (/)  cycle \n Alt + (+)/(-)  bright \n Build By Yassine Jedid \n To suggest a new feachure contact me :\n jdidyassine@gmail.com",
                  font=("Consolas", 7), fg=TEXT_DIM, bg=BG_PANEL,
                  justify="left").pack(padx=16, pady=12, anchor="w")
 
@@ -385,7 +385,7 @@ class MainWindow:
         tk.Frame(parent, bg=BORDER, height=1).pack(fill="x", padx=32)
         kb_bar = tk.Frame(parent, bg=BG, padx=32, pady=16)
         kb_bar.pack(fill="x")
-        tk.Label(kb_bar, text="KEYBOARD PREVIEW", font=("Consolas", 8),
+        tk.Label(kb_bar, text="", font=("Consolas", 8),
                  fg=TEXT_DIM, bg=BG).pack(anchor="w", pady=(0,8))
         self._kb_view = KeyboardView(kb_bar, scale=0.55)
         self._kb_view.pack(anchor="w")
@@ -450,12 +450,12 @@ class MainWindow:
         self._effect_cards = {}
 
         EFFECTS = [
-            ("screen_sync", "Screen Sync", "Samples dominant color from your screen",  "⊕", "#34d399"),
+            ("screen_sync", "Screen Sync", "Samples dominant color from your screen",  "▶", "#34d399"),
             ("wave_rgb",    "RGB Wave",    "Full spectrum HSV cycle",                  "▶", ACCENT2),
-            ("breathing",   "Breathing",   "Pulses in and out with your color",        "◉", "#a78bfa"),
-            ("fire",        "Fire",        "Warm flickering flame effect",             "▲", "#fb923c"),
-            ("ocean",       "Ocean",       "Cool shifting blue and green tides",       "≈", ACCENT3),
-            ("static",      "Static",      "Solid color, no animation",               "●", ACCENT),
+            ("breathing",   "Breathing",   "Pulses in and out with your color",        "▶", "#a78bfa"),
+            ("fire",        "Fire",        "Warm flickering flame effect",             "▶", "#fb923c"),
+            ("ocean",       "Ocean",       "Cool shifting blue and green tides",       "▶", ACCENT3),
+            ("static",      "Static",      "Solid color, no animation",               "▶", ACCENT),
         ]
 
         for key, name, desc, icon, color in EFFECTS:
@@ -657,18 +657,18 @@ class MainWindow:
     # ── Power Page ────────────────────────────────────────────────────────────
 
     def _build_power_page(self, parent):
-        self._page_header(parent, "Power Mode", "Controls CPU/GPU performance via the EC chip")
+        self._page_header(parent, "Power Mode", "Controls Laptop performance ")
 
         body = tk.Frame(parent, bg=BG)
         body.pack(fill="both", expand=True, padx=32, pady=20)
 
         MODES = [
-            (keyboard.POWER_PERFORMANCE,   "Performance",  "Full CPU/GPU power unlocked",        "#fb923c"),
+            (keyboard.POWER_PERFORMANCE,   "Performance",  "Full CPU/GPU power",        "#ffbc00"),
             (keyboard.POWER_ENTERTAINMENT, "Entertainment","Balanced for media and light gaming", ACCENT),
-            (keyboard.POWER_QUIET,        "Quiet",        "Low noise, reduced performance",     "#60a5fa"),
-            (keyboard.POWER_SAVING,        "Power Saving", "Maximum battery life, minimal TDP",  "#4ade80"),
+            (keyboard.POWER_QUIET,        "Quiet",        "Low noise, reduced performance",     "#50f000"),
+            (keyboard.POWER_SAVING,        "Power Saving", "Maximum battery life, minimal TDP",  "#d59674"),
         ]
-
+        #3d898d
         self._power_cards = {}
         for mode_id, label, desc, color in MODES:
             card = self._card(body)
@@ -854,7 +854,7 @@ class MainWindow:
         return c, update
 
     def _build_fan_page(self, parent):
-        self._page_header(parent, "Fan & Thermals", "Live monitoring + fan mode control")
+        self._page_header(parent, "Fan & Thermals", "Power and Fans management")
 
         scroll_host = tk.Frame(parent, bg=BG)
         scroll_host.pack(fill="both", expand=True)
@@ -929,10 +929,10 @@ class MainWindow:
                            highlightthickness=1, highlightbackground=BORDER)
         cpu_col.pack(side="left", fill="both", expand=True, padx=(0, 8))
         tk.Label(cpu_col, text="CPU", font=("Segoe UI", 10, "bold"),
-                 fg="#fb923c", bg=BG_CARD).pack(anchor="w", pady=(0, 4))
-        self._gauges["cpu_usage"] = gauge(cpu_col, "Usage",  "#fb923c", "%",  100)
-        self._gauges["cpu_temp"]  = gauge(cpu_col, "Temp",   "#f87171", "°C", self._limits.get("cpu_temp",  100))
-        self._gauges["cpu_power"] = gauge(cpu_col, "Power",  "#fbbf24", "W",  self._limits.get("cpu_power",  65))
+                 fg="#0071C5", bg=BG_CARD).pack(anchor="w", pady=(0, 4))
+        self._gauges["cpu_usage"] = gauge(cpu_col, "Usage",  "#ffffff", "%",  100)
+        self._gauges["cpu_temp"]  = gauge(cpu_col, "Temp",   "#f87171", "°C", self._limits.get("cpu_temp",  95))
+        self._gauges["cpu_power"] = gauge(cpu_col, "Power",  "#ffffff", "W",  self._limits.get("cpu_power",  65))
 
         # GPU column
         gpu_col = tk.Frame(gauges_row, bg=BG_CARD, padx=14, pady=12,
@@ -940,17 +940,17 @@ class MainWindow:
         gpu_col.pack(side="left", fill="both", expand=True, padx=(8, 0))
         tk.Label(gpu_col, text="GPU", font=("Segoe UI", 10, "bold"),
                  fg=ACCENT3, bg=BG_CARD).pack(anchor="w", pady=(0, 4))
-        self._gauges["gpu_usage"] = gauge(gpu_col, "Usage",  ACCENT3,   "%",  100)
-        self._gauges["gpu_temp"]  = gauge(gpu_col, "Temp",   "#60a5fa", "°C", self._limits.get("gpu_temp",  100))
-        self._gauges["gpu_power"] = gauge(gpu_col, "Power",  ACCENT,    "W",  self._limits.get("gpu_power",  80))
+        self._gauges["gpu_usage"] = gauge(gpu_col, "Usage",  "#FFFFFF",   "%",  100)
+        self._gauges["gpu_temp"]  = gauge(gpu_col, "Temp",   "#76B900", "°C", self._limits.get("gpu_temp",  95))
+        self._gauges["gpu_power"] = gauge(gpu_col, "Power",  "#FFFFFF",    "W",  self._limits.get("gpu_power",  100))
 
         # ── Fan mode cards ────────────────────────────────────────────────────
         tk.Label(body, text="FAN MODE", font=("Consolas", 8),
                  fg=TEXT_DIM, bg=BG).pack(anchor="w", pady=(0, 6))
 
         FAN_MODES = [
-            (keyboard.FAN_AUTO, "Auto", "Automatic thermal management", "#4ade80"),
-            (keyboard.FAN_MAX,  "Max",  "100% fan speed always on",     "#f87171"),
+            (keyboard.FAN_AUTO, "Auto", "Automatic Fans Speed", "#247AFD"),
+            (keyboard.FAN_MAX,  "Max",  "Maximum Fans Speed",     "#ff0f0f"),
         ]
         self._fan_cards = {}
 
@@ -1066,7 +1066,7 @@ class MainWindow:
     # ── Settings Page ─────────────────────────────────────────────────────────
 
     def _build_settings_page(self, parent):
-        self._page_header(parent, "Settings", "Hardware and input configuration")
+        self._page_header(parent, "Settings", "")
 
         body = tk.Frame(parent, bg=BG)
         body.pack(fill="both", expand=True, padx=32, pady=20)
@@ -1111,7 +1111,7 @@ class MainWindow:
         txt.pack(side="left", fill="both", expand=True)
         tk.Label(txt, text="Sleep Timer", font=("Segoe UI",11,"bold"),
                  fg=TEXT, bg=BG_CARD, anchor="w").pack(fill="x")
-        tk.Label(txt, text="Turn off backlight after N seconds of inactivity  (0 = never)",
+        tk.Label(txt, text="0 = never",
                  font=("Segoe UI",9), fg=TEXT_DIM, bg=BG_CARD, anchor="w").pack(fill="x")
         timer_right = tk.Frame(timer_inner, bg=BG_CARD)
         timer_right.pack(side="right")
@@ -1138,7 +1138,7 @@ class MainWindow:
         tk.Label(body, text="INPUT", font=("Consolas",8),
                  fg=TEXT_DIM, bg=BG).pack(anchor="w", pady=(0,6))
 
-        toggle_row("Touchpad", "Toggle touchpad on/off  (Ctrl+Win+F24)",
+        toggle_row("Touchpad", "Toggle touchpad on/off",
                    True, self._toggle_touchpad)
 
     def _toggle_touchpad(self, enable):
