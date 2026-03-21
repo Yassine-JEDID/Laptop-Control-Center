@@ -1,10 +1,10 @@
 ; ============================================================
-;  Gigabyte Control Center — NSIS Installer Script
+;  Control Center — NSIS Installer Script
 ;  Build with: makensis installer.nsi
 ;  Requires: NSIS 3.x  (https://nsis.sourceforge.io)
 ;
-;  Place this file next to the "Gigabyte Control Center" dist folder:
-;    Gigabyte Control Center\   ← PyInstaller output folder
+;  Place this file next to the "Control Center" dist folder:
+;    Control Center\   ← PyInstaller output folder
 ;    installer.nsi
 ;    rgboff.ico
 ; ============================================================
@@ -12,16 +12,16 @@
 Unicode True
 
 ; ── Metadata ────────────────────────────────────────────────
-!define APP_NAME        "Gigabyte Control Center"
+!define APP_NAME        "Control Center"
 !define APP_VERSION     "1.0"
 !define APP_PUBLISHER   "YassineJEDID"
-!define APP_EXE         "Gigabyte Control Center.exe"
+!define APP_EXE         "Control Center.exe"
 !define INSTALL_DIR     "$PROGRAMFILES64\${APP_NAME}"
 !define REG_KEY         "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}"
 
 ; ── General ─────────────────────────────────────────────────
 Name            "${APP_NAME}"
-OutFile         "Gigabyte Control Center Setup.exe"
+OutFile         "Control Center Setup.exe"
 InstallDir      "${INSTALL_DIR}"
 InstallDirRegKey HKLM "${REG_KEY}" "InstallLocation"
 RequestExecutionLevel admin
@@ -64,7 +64,7 @@ Section "Main" SecMain
   SetOutPath "$INSTDIR"
 
   ; Copy everything from the PyInstaller dist folder
-  File /r "dist\Gigabyte Control Center\*.*"
+  File /r "dist\Control Center\*.*"
 
   ; Write uninstaller
   WriteUninstaller "$INSTDIR\Uninstall.exe"

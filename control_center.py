@@ -18,7 +18,7 @@ _mutex = ctypes.windll.kernel32.CreateMutexW(None, False, "GigabyteControlCenter
 if ctypes.windll.kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
     # Find the existing window and bring it to front
     import ctypes.wintypes
-    hwnd = ctypes.windll.user32.FindWindowW(None, "Control Center — Keyboard RGB")
+    hwnd = ctypes.windll.user32.FindWindowW(None, "KeyLight — Keyboard RGB")
     if hwnd:
         ctypes.windll.user32.ShowWindow(hwnd, 9)   # SW_RESTORE
         ctypes.windll.user32.SetForegroundWindow(hwnd)
@@ -58,7 +58,7 @@ def _thread_excepthook(args):
     _crash_log(args.exc_type, args.exc_value, args.exc_traceback)
 
 threading.excepthook = _thread_excepthook
-    
+
 _root = None
 _app  = None
 _icon = None
@@ -96,6 +96,17 @@ def _tray_effect(effect):
     return fn
 
 
+def _check_updates_tray(icon=None, item=None):
+    try:
+        from updater import check_for_updates, prompt_and_update
+        check_for_updates(
+            on_update_available=lambda v: prompt_and_update(_root, v),
+            force=True
+        )
+    except Exception as e:
+        print(f"[UPDATE] Tray check failed: {e}")
+
+
 def _build_tray_menu():
     return pystray.Menu(
         pystray.MenuItem("Show", _show_window, default=True),
@@ -108,6 +119,8 @@ def _build_tray_menu():
             pystray.MenuItem("Ocean",       _tray_effect("ocean")),
             pystray.MenuItem("Static",      _tray_effect("static")),
         )),
+        pystray.Menu.SEPARATOR,
+        pystray.MenuItem("Check for Updates", _check_updates_tray),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("Quit", _quit_app),
     )
@@ -175,19 +188,35 @@ def _set_taskbar_icon(root):
 def main():
     global _root, _app, _icon
 
+    import sys
+    start_in_tray = "--tray" in sys.argv
+
     _root = tk.Tk()
     _set_taskbar_icon(_root)
     _app  = MainWindow(_root)
     _root.protocol("WM_DELETE_WINDOW", _on_close)
 
     _icon = pystray.Icon(
-        "Control Center",
+        "KeyLight",
         _create_tray_icon(),
-        "Control Center — Keyboard RGB",
+        "KeyLight — Keyboard RGB",
         menu=_build_tray_menu(),
     )
 
     threading.Thread(target=_icon.run, daemon=True).start()
+
+    if start_in_tray:
+        _root.withdraw()
+
+    # Check for updates in background — prompts user if new version found
+    try:
+        from updater import check_for_updates, prompt_and_update
+        check_for_updates(
+            on_update_available=lambda v: prompt_and_update(_root, v)
+        )
+    except Exception as e:
+        print(f"[UPDATE] Failed to start update check: {e}")
+
     _root.mainloop()
 
 

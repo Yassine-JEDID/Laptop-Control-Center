@@ -1,12 +1,13 @@
 ﻿"""
 hotkeys.py
 ----------
-Global keyboard shortcuts for Control Center.
+Global keyboard shortcuts for KeyLight.
 
-  Alt + Numpad *  → next effect
-  Alt + Numpad /  → previous effect
-  Alt + Numpad +  → brightness +20
-  Alt + Numpad -  → brightness -20
+  Alt + Numpad *   → next effect
+  Alt + Numpad /   → previous effect
+  Alt + Numpad +   → brightness +20
+  Alt + Numpad -   → brightness -20
+  Alt + Escape     → show/hide window
 """
 
 from typing import Callable
@@ -23,12 +24,14 @@ EFFECTS = [
 
 class HotkeyManager:
     def __init__(self,
-                 on_effect:     Callable[[str], None],
-                 on_brightness: Callable[[int], None]):
-        self._on_effect     = on_effect
-        self._on_brightness = on_brightness
-        self._listener      = None
-        self._effect_idx    = 0
+                 on_effect:      Callable[[str], None],
+                 on_brightness:  Callable[[int], None],
+                 on_tray_toggle: Callable[[], None] = None):
+        self._on_effect      = on_effect
+        self._on_brightness  = on_brightness
+        self._on_tray_toggle = on_tray_toggle
+        self._listener       = None
+        self._effect_idx     = 0
 
     def set_effect_index(self, effect: str):
         try:
@@ -50,16 +53,20 @@ class HotkeyManager:
                 if not _alt():
                     return
                 vk = getattr(key, "vk", None)
-                if vk == 106:        # Numpad *
+
+                if vk == 106:              # Numpad * → next effect
                     self._effect_idx = (self._effect_idx + 1) % len(EFFECTS)
                     self._on_effect(EFFECTS[self._effect_idx])
-                elif vk == 111:      # Numpad /
+                elif vk == 111:            # Numpad / → previous effect
                     self._effect_idx = (self._effect_idx - 1) % len(EFFECTS)
                     self._on_effect(EFFECTS[self._effect_idx])
-                elif vk == 107:      # Numpad +
+                elif vk == 107:            # Numpad + → brightness up
                     self._on_brightness(+20)
-                elif vk == 109:      # Numpad -
+                elif vk == 109:            # Numpad - → brightness down
                     self._on_brightness(-20)
+                elif key == kb.Key.esc:    # Alt+Escape → toggle window
+                    if self._on_tray_toggle:
+                        self._on_tray_toggle()
 
             def on_release(key):
                 pressed.discard(key)
@@ -67,7 +74,7 @@ class HotkeyManager:
             self._listener = kb.Listener(on_press=on_press, on_release=on_release)
             self._listener.daemon = True
             self._listener.start()
-            print("[OK] Global hotkeys — Alt+Numpad */: cycle | Alt+Numpad +-: brightness")
+            print("[OK] Global hotkeys — Alt+Numpad */: cycle | Alt+Numpad +-: brightness | Alt+Esc: toggle")
 
         except ImportError:
             print("[WARN] pynput not installed — hotkeys disabled.")

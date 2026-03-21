@@ -175,6 +175,8 @@ class MainWindow:
         root.resizable(False, False)
 
         last = load_last_state()
+        if last is None:
+            last = {"r": 255, "g": 60, "b": 180, "brightness": 200, "effect": "static"}
         _state["color"]      = (last["r"], last["g"], last["b"])
         _state["brightness"] = last["brightness"]
 
@@ -188,12 +190,10 @@ class MainWindow:
     # ── Layout ────────────────────────────────────────────────────────────────
 
     def _build_ui(self):
-        # Sidebar
         self._sidebar = tk.Frame(self.root, bg=BG_PANEL, width=SIDEBAR_W)
         self._sidebar.pack(side="left", fill="y")
         self._sidebar.pack_propagate(False)
 
-        # Logo
         logo = tk.Frame(self._sidebar, bg=BG_PANEL, pady=20)
         logo.pack(fill="x")
         tk.Label(logo, text="Control", font=("Segoe Script", 18, "bold"),
@@ -207,7 +207,6 @@ class MainWindow:
 
         tk.Frame(self._sidebar, bg=BORDER, height=1).pack(fill="x", padx=16, pady=(0,12))
 
-        # Nav items
         NAV = [
             ("color",    "🎨  Color"),
             ("effects",  "✨  Effects"),
@@ -226,20 +225,17 @@ class MainWindow:
             btn.bind("<Leave>",    lambda e, b=btn, k=key: b.config(bg=BG_CARD if k==self._active_page else BG_PANEL))
             self._nav_btns[key] = btn
 
-        # Shortcut hint at bottom of sidebar
         tk.Frame(self._sidebar, bg=BG_PANEL).pack(fill="both", expand=True)
-        tk.Label(self._sidebar, text=" Alt + (*) (/)  cycle \n Alt + (+)/(-)  bright \n Build By Yassine Jedid \n To suggest a new feachure contact me :\n jdidyassine@gmail.com",
+        tk.Label(self._sidebar,
+                 text=" Alt + (*) (/)  cycle \n Alt + (+)/(-)  bright \n Build By Yassine Jedid \n To suggest a new feature:\n jdidyassine@gmail.com",
                  font=("Consolas", 7), fg=TEXT_DIM, bg=BG_PANEL,
                  justify="left").pack(padx=16, pady=12, anchor="w")
 
-        # Separator
         tk.Frame(self.root, bg=BORDER, width=1).pack(side="left", fill="y")
 
-        # Content area
         self._content = tk.Frame(self.root, bg=BG)
         self._content.pack(side="left", fill="both", expand=True)
 
-        # Build all pages
         for key, builder in [
             ("color",    self._build_color_page),
             ("effects",  self._build_effects_page),
@@ -253,7 +249,6 @@ class MainWindow:
             self._page_frames[key] = frame
 
     def _show_page(self, key):
-        # Stop polls from previous page
         if self._active_page == "power" and self._power_poll:
             self.root.after_cancel(self._power_poll)
             self._power_poll = None
@@ -261,25 +256,20 @@ class MainWindow:
             self.root.after_cancel(self._fan_poll)
             self._fan_poll = None
 
-        # Update nav
         for k, btn in self._nav_btns.items():
-            if k == key:
-                btn.config(bg=BG_CARD, fg=TEXT)
-            else:
-                btn.config(bg=BG_PANEL, fg=TEXT_DIM)
+            btn.config(bg=BG_CARD if k == key else BG_PANEL,
+                       fg=TEXT    if k == key else TEXT_DIM)
 
-        # Swap page
         for k, f in self._page_frames.items():
             f.pack_forget()
         self._page_frames[key].pack(fill="both", expand=True)
         self._active_page = key
 
-        # Start polls for new page
-        if key == "power":  self._poll_power_mode()
-        if key == "fan":    self._poll_fan_status()
+        if key == "power": self._poll_power_mode()
+        if key == "fan":   self._poll_fan_status()
 
     def _page_header(self, parent, title, subtitle=None):
-        hdr = tk.Frame(parent, bg=BG, pady=0)
+        hdr = tk.Frame(parent, bg=BG)
         hdr.pack(fill="x", padx=32, pady=(28, 0))
         tk.Label(hdr, text=title, font=("Segoe UI", 18, "bold"),
                  fg=TEXT, bg=BG).pack(anchor="w")
@@ -289,9 +279,8 @@ class MainWindow:
         tk.Frame(parent, bg=BORDER, height=1).pack(fill="x", padx=32, pady=(14, 0))
 
     def _card(self, parent, **kw):
-        f = tk.Frame(parent, bg=BG_CARD, highlightthickness=1,
-                     highlightbackground=BORDER, **kw)
-        return f
+        return tk.Frame(parent, bg=BG_CARD, highlightthickness=1,
+                        highlightbackground=BORDER, **kw)
 
     # ── Color Page ────────────────────────────────────────────────────────────
 
@@ -301,14 +290,12 @@ class MainWindow:
         body = tk.Frame(parent, bg=BG)
         body.pack(fill="both", expand=True, padx=32, pady=20)
 
-        # Left column
         left = tk.Frame(body, bg=BG)
         left.pack(side="left", anchor="n")
 
         self._wheel = ColorWheel(left, on_color=self._on_wheel_color)
         self._wheel.pack()
 
-        # RGB readout
         rgb_row = tk.Frame(left, bg=BG)
         rgb_row.pack(fill="x", pady=(12,0))
         for label, key, col in [("R","r","#f87171"),("G","g","#4ade80"),("B","b","#60a5fa")]:
@@ -321,20 +308,16 @@ class MainWindow:
             lbl.pack()
             _widgets[f"{key}_label"] = lbl
 
-        # Right column
         right = tk.Frame(body, bg=BG)
         right.pack(side="left", padx=(24, 0), anchor="n", fill="both", expand=True)
 
-        # Color preview
         tk.Label(right, text="PREVIEW", font=("Consolas", 8),
                  fg=TEXT_DIM, bg=BG).pack(anchor="w")
-        swatch = tk.Frame(right, bg=_hex(*_state["color"]),
-                          height=56, cursor="hand2")
+        swatch = tk.Frame(right, bg=_hex(*_state["color"]), height=56, cursor="hand2")
         swatch.pack(fill="x", pady=(4, 16))
         swatch.pack_propagate(False)
         _widgets["swatch"] = swatch
 
-        # Brightness
         tk.Label(right, text="BRIGHTNESS", font=("Consolas", 8),
                  fg=TEXT_DIM, bg=BG).pack(anchor="w")
         bri_card = tk.Frame(right, bg=BG_CARD, padx=14, pady=12,
@@ -363,7 +346,6 @@ class MainWindow:
                      _state.update({"brightness": int(float(v))}),
                  ]).pack(fill="x")
 
-        # Quick colors
         tk.Label(right, text="QUICK COLORS", font=("Consolas", 8),
                  fg=TEXT_DIM, bg=BG).pack(anchor="w")
         grid = tk.Frame(right, bg=BG)
@@ -381,7 +363,6 @@ class MainWindow:
             btn.pack_propagate(False)
             btn.bind("<Button-1>", lambda e,r=r,g=g,b=b: self._apply_color(r,g,b))
 
-        # Keyboard preview
         tk.Frame(parent, bg=BORDER, height=1).pack(fill="x", padx=32)
         kb_bar = tk.Frame(parent, bg=BG, padx=32, pady=16)
         kb_bar.pack(fill="x")
@@ -429,7 +410,6 @@ class MainWindow:
         body = tk.Frame(parent, bg=BG)
         body.pack(fill="both", expand=True, padx=32, pady=20)
 
-        # Speed row
         speed_row = tk.Frame(body, bg=BG)
         speed_row.pack(fill="x", pady=(0, 16))
         tk.Label(speed_row, text="SPEED", font=("Consolas", 8),
@@ -464,10 +444,8 @@ class MainWindow:
             inner = tk.Frame(card, bg=BG_CARD, padx=18, pady=12)
             inner.pack(fill="x")
 
-            # Color accent strip
             tk.Frame(inner, bg=color, width=3).pack(side="left", fill="y", padx=(0,14))
 
-            # Text
             txt = tk.Frame(inner, bg=BG_CARD)
             txt.pack(side="left", fill="both", expand=True)
             tk.Label(txt, text=name, font=("Segoe UI", 11, "bold"),
@@ -475,7 +453,6 @@ class MainWindow:
             tk.Label(txt, text=desc, font=("Segoe UI", 9),
                      fg=TEXT_DIM, bg=BG_CARD, anchor="w").pack(fill="x")
 
-            # Active dot
             dot = tk.Label(inner, text=icon, font=("Segoe UI", 14),
                            fg=color, bg=BG_CARD)
             dot.pack(side="right")
@@ -496,7 +473,6 @@ class MainWindow:
                     _bind_card(child, k, card)
 
             _bind_card(card, key, card)
-
             self._effect_cards[key] = (card, inner, dot, color)
 
     def _deactivate_all_effect_cards(self):
@@ -538,7 +514,7 @@ class MainWindow:
             t.start()
             _state["screen_thread"] = t
         else:
-            speed = self._speed_var.get() if hasattr(self,"_speed_var") else 1.0
+            speed = self._speed_var.get() if hasattr(self,"_speed_var") else 2.0
             t = EffectThread(
                 key, _state["color"], speed,
                 lambda r,g,b: self._effect_callback(r,g,b))
@@ -548,16 +524,24 @@ class MainWindow:
 
     def _on_screen_color(self, r, g, b):
         _state["color"] = (r,g,b)
+        r, g, b = self._apply_brightness(r, g, b)
         keyboard.set_colour(r,g,b)
         if "screen_preview_bar" in _widgets:
-            _widgets["screen_preview_bar"].config(bg=_hex(r,g,b))
-        self._sync_color_widgets(r,g,b)
+            _widgets["screen_preview_bar"].config(bg=_hex(*_state["color"]))
+        self._sync_color_widgets(*_state["color"])
 
     def _effect_callback(self, r, g, b):
         _state["color"] = (r,g,b)
+        r, g, b = self._apply_brightness(r, g, b)
         keyboard.set_colour(r,g,b)
-        if "swatch" in _widgets: _widgets["swatch"].config(bg=_hex(r,g,b))
-        self._update_kb(r,g,b)
+        if "swatch" in _widgets: _widgets["swatch"].config(bg=_hex(*_state["color"]))
+        self._update_kb(*_state["color"])
+
+    def _apply_brightness(self, r, g, b):
+        """Scale RGB by current brightness (0-255)."""
+        bri = _state.get("brightness", 255)
+        f   = bri / 255.0
+        return int(r * f), int(g * f), int(b * f)
 
     # ── Profiles Page ─────────────────────────────────────────────────────────
 
@@ -567,7 +551,6 @@ class MainWindow:
         body = tk.Frame(parent, bg=BG)
         body.pack(fill="both", expand=True, padx=32, pady=20)
 
-        # Save row
         save_row = tk.Frame(body, bg=BG)
         save_row.pack(fill="x", pady=(0,16))
 
@@ -657,18 +640,18 @@ class MainWindow:
     # ── Power Page ────────────────────────────────────────────────────────────
 
     def _build_power_page(self, parent):
-        self._page_header(parent, "Power Mode", "Controls Laptop performance ")
+        self._page_header(parent, "Power Mode", "Controls Laptop performance")
 
         body = tk.Frame(parent, bg=BG)
         body.pack(fill="both", expand=True, padx=32, pady=20)
 
         MODES = [
-            (keyboard.POWER_PERFORMANCE,   "Performance",  "Full CPU/GPU power",        "#ffbc00"),
-            (keyboard.POWER_ENTERTAINMENT, "Entertainment","Balanced for media and light gaming", ACCENT),
-            (keyboard.POWER_QUIET,        "Quiet",        "Low noise, reduced performance",     "#50f000"),
-            (keyboard.POWER_SAVING,        "Power Saving", "Maximum battery life, minimal TDP",  "#d59674"),
+            (keyboard.POWER_PERFORMANCE,   "Performance",  "Full CPU/GPU power",                  "#ffbc00"),
+            (keyboard.POWER_ENTERTAINMENT, "Entertainment","Balanced for media and light gaming",  ACCENT),
+            (keyboard.POWER_QUIET,         "Quiet",        "Low noise, reduced performance",       "#50f000"),
+            (keyboard.POWER_SAVING,        "Power Saving", "Maximum battery life, minimal TDP",   "#d59674"),
         ]
-        #3d898d
+
         self._power_cards = {}
         for mode_id, label, desc, color in MODES:
             card = self._card(body)
@@ -720,134 +703,82 @@ class MainWindow:
 
     # ── Fan Page ──────────────────────────────────────────────────────────────
 
-    # ── Speedometer widget ────────────────────────────────────────────────────
-
     def _make_speedometer(self, parent, label, color, max_rpm):
-        """
-        Analog arc speedometer drawn on a Canvas.
-        Returns a callable  update(rpm)  to set the needle live.
-        Arc sweeps from 225° (bottom-left) to -45° (bottom-right) = 270° range.
-        """
-        S     = 180          # canvas size
-        CX    = S // 2
-        CY    = S // 2 + 10  # push center down a bit
-        R_OUT = 78           # outer arc radius
-        R_IN  = 55           # inner arc (track) radius
-        R_NDL = 68           # needle length
-        TICKS = 7            # labelled ticks  0 … max_rpm
+        S = 180; CX = S//2; CY = S//2 + 10
+        R_OUT = 78; R_IN = 55; R_NDL = 68; TICKS = 7
+        START_ANG = 225; SWEEP = 270
 
-        START_ANG = 225      # degrees, bottom-left
-        SWEEP     = 270      # total arc sweep
+        c = tk.Canvas(parent, width=S, height=S, bg=BG_CARD, highlightthickness=0)
 
-        c = tk.Canvas(parent, width=S, height=S,
-                      bg=BG_CARD, highlightthickness=0)
-
-        # ── Static elements ───────────────────────────────────────────────────
-
-        # Outer ring
         c.create_arc(CX-R_OUT, CY-R_OUT, CX+R_OUT, CY+R_OUT,
-                     start=-45, extent=-(SWEEP),
-                     outline=BORDER, width=2, style="arc")
-
-        # Inner track (dark background arc)
+                     start=-45, extent=-SWEEP, outline=BORDER, width=2, style="arc")
         c.create_arc(CX-R_IN, CY-R_IN, CX+R_IN, CY+R_IN,
-                     start=-45, extent=-(SWEEP),
-                     outline="#1e1e2e", width=10, style="arc")
+                     start=-45, extent=-SWEEP, outline="#1e1e2e", width=10, style="arc")
 
-        # Tick marks + labels
         for i in range(TICKS):
             frac  = i / (TICKS - 1)
             angle = math.radians(START_ANG - frac * SWEEP)
             r1, r2 = R_OUT - 2, R_OUT - 10
-            x1 = CX + r1 * math.cos(angle)
-            y1 = CY - r1 * math.sin(angle)
-            x2 = CX + r2 * math.cos(angle)
-            y2 = CY - r2 * math.sin(angle)
+            x1 = CX + r1 * math.cos(angle); y1 = CY - r1 * math.sin(angle)
+            x2 = CX + r2 * math.cos(angle); y2 = CY - r2 * math.sin(angle)
             c.create_line(x1, y1, x2, y2, fill=TEXT_DIM, width=1)
-            # label every other tick
             if i % 2 == 0:
-                lx = CX + (R_OUT - 20) * math.cos(angle)
-                ly = CY - (R_OUT - 20) * math.sin(angle)
-                val_k = int(max_rpm * frac / 1000)
-                c.create_text(lx, ly, text=f"{val_k}k",
+                lx = CX + (R_OUT-20) * math.cos(angle)
+                ly = CY - (R_OUT-20) * math.sin(angle)
+                c.create_text(lx, ly, text=f"{int(max_rpm*frac/1000)}k",
                               font=("Consolas", 6), fill=TEXT_DIM)
 
-        # Colored arc fill — will be redrawn on update (tag "arc_fill")
-        # Needle — will be redrawn on update   (tag "needle")
-        # Center hub
         HUB = 7
         c.create_oval(CX-HUB, CY-HUB, CX+HUB, CY+HUB,
                       fill="#2a2a3a", outline=color, width=2, tags="hub")
-
-        # Label at bottom
-        c.create_text(CX, CY + R_OUT - 4, text=label,
+        c.create_text(CX, CY+R_OUT-4, text=label,
                       font=("Consolas", 8, "bold"), fill=TEXT_DIM)
-
-        # RPM value text (tag "rpm_text")
-        c.create_text(CX, CY + 22, text="— RPM",
+        c.create_text(CX, CY+22, text="— RPM",
                       font=("Consolas", 11, "bold"), fill=TEXT, tags="rpm_text")
-
-        # ── Update function ───────────────────────────────────────────────────
 
         def update(rpm):
             if rpm is None:
                 c.itemconfig("rpm_text", text="— RPM")
                 c.delete("arc_fill"); c.delete("needle")
-                c.tag_raise("hub")
-                return
+                c.tag_raise("hub"); return
 
-            rpm   = max(0, rpm)
+            rpm = max(0, rpm)
             nonlocal max_rpm
-            # Auto-expand scale if reading exceeds current max
             if rpm > max_rpm:
                 max_rpm = int(rpm * 1.2)
             frac  = rpm / max_rpm
             sweep = frac * SWEEP
 
-            # Needle tip color: green→yellow→red
-            if frac < 0.5:
-                tip_color = "#4ade80"
-            elif frac < 0.75:
-                tip_color = "#fb923c"
-            else:
-                tip_color = "#f87171"
+            tip_color = "#4ade80" if frac < 0.5 else "#fb923c" if frac < 0.75 else "#f87171"
 
-            # Gradient arc — draw many small segments from green to current position
             c.delete("arc_fill")
             if sweep > 1:
                 SEGMENTS = max(1, int(sweep))
                 for i in range(SEGMENTS):
-                    seg_frac  = i / SEGMENTS
-                    seg_start = START_ANG - seg_frac * sweep
-                    seg_ext   = -(sweep / SEGMENTS + 0.5)  # tiny overlap to avoid gaps
-
-                    # Interpolate green (0,255,100) → yellow (255,200,0) → red (255,60,60)
-                    if seg_frac < 0.5:
-                        t  = seg_frac / 0.5
-                        sr = int(74  + (251 - 74)  * t)
-                        sg = int(222 + (146 - 222) * t)
-                        sb = int(128 + (0   - 128) * t)
+                    sf = i / SEGMENTS
+                    seg_start = START_ANG - sf * sweep
+                    seg_ext   = -(sweep / SEGMENTS + 0.5)
+                    if sf < 0.5:
+                        t = sf / 0.5
+                        sr = int(74  + (251-74)*t)
+                        sg = int(222 + (146-222)*t)
+                        sb = int(128 + (0-128)*t)
                     else:
-                        t  = (seg_frac - 0.5) / 0.5
-                        sr = int(251 + (248 - 251) * t)
-                        sg = int(146 + (113 - 146) * t)
-                        sb = int(0   + (113 - 0)   * t)
-
-                    seg_color = f"#{sr:02x}{sg:02x}{sb:02x}"
+                        t = (sf-0.5) / 0.5
+                        sr = int(251 + (248-251)*t)
+                        sg = int(146 + (113-146)*t)
+                        sb = int(0   + (113-0)*t)
                     c.create_arc(CX-R_IN, CY-R_IN, CX+R_IN, CY+R_IN,
                                  start=seg_start, extent=seg_ext,
-                                 outline=seg_color, width=10,
-                                 style="arc", tags="arc_fill")
+                                 outline=f"#{sr:02x}{sg:02x}{sb:02x}",
+                                 width=10, style="arc", tags="arc_fill")
 
-            # Needle
             needle_angle = math.radians(START_ANG - frac * SWEEP)
             nx = CX + R_NDL * math.cos(needle_angle)
             ny = CY - R_NDL * math.sin(needle_angle)
             c.delete("needle")
-            c.create_line(CX, CY, nx, ny,
-                          fill=tip_color, width=2, tags="needle")
+            c.create_line(CX, CY, nx, ny, fill=tip_color, width=2, tags="needle")
             c.tag_raise("hub")
-
             c.itemconfig("rpm_text", text=f"{int(rpm)} RPM", fill=tip_color)
 
         c._update = update
@@ -877,14 +808,13 @@ class MainWindow:
         self._limits = load_limits()
         self._gauges = {}
 
-        # ── Speedometers (top, split 50/50) ──────────────────────────────────
+        # Speedometers
         speedo_row = tk.Frame(body, bg=BG)
         speedo_row.pack(fill="x", pady=(0, 16))
 
-        cpu_max_rpm = self._limits.get("CPU_FAN_rpm", 6000)
-        gpu_max_rpm = self._limits.get("GPU_FAN_rpm", 6000)
+        cpu_max_rpm = self._limits.get("CPU_FAN_rpm", 8000)
+        gpu_max_rpm = self._limits.get("GPU_FAN_rpm", 8000)
 
-        # CPU fan — left half
         cpu_side = tk.Frame(speedo_row, bg=BG_CARD, padx=12, pady=12,
                             highlightthickness=1, highlightbackground=BORDER)
         cpu_side.pack(side="left", fill="both", expand=True, padx=(0, 8))
@@ -894,7 +824,6 @@ class MainWindow:
             cpu_side, get_cpu_name(), "#fb923c", cpu_max_rpm)
         cpu_speedo.pack(pady=4)
 
-        # GPU fan — right half
         gpu_side = tk.Frame(speedo_row, bg=BG_CARD, padx=12, pady=12,
                             highlightthickness=1, highlightbackground=BORDER)
         gpu_side.pack(side="left", fill="both", expand=True, padx=(8, 0))
@@ -904,7 +833,7 @@ class MainWindow:
             gpu_side, get_gpu_name(), ACCENT3, gpu_max_rpm)
         gpu_speedo.pack(pady=4)
 
-        # ── Bar gauges — split CPU left / GPU right ───────────────────────────
+        # Bar gauges
         gauges_row = tk.Frame(body, bg=BG)
         gauges_row.pack(fill="x", pady=(0, 16))
 
@@ -915,8 +844,7 @@ class MainWindow:
             row.pack(fill="x")
             tk.Label(row, text=title, font=("Consolas", 8),
                      fg=TEXT_DIM, bg=BG_CARD, width=8, anchor="w").pack(side="left", padx=(0,6))
-            cv = tk.Canvas(row, width=BAR_W, height=8,
-                           bg="#1e1e2e", highlightthickness=0)
+            cv = tk.Canvas(row, width=BAR_W, height=8, bg="#1e1e2e", highlightthickness=0)
             cv.pack(side="left", padx=(0,8))
             bar = cv.create_rectangle(0, 0, 0, 8, fill=color, width=0)
             val = tk.Label(row, text="—", font=("Consolas", 9),
@@ -924,7 +852,6 @@ class MainWindow:
             val.pack(side="left")
             return cv, bar, val, max_val, color, unit
 
-        # CPU column
         cpu_col = tk.Frame(gauges_row, bg=BG_CARD, padx=14, pady=12,
                            highlightthickness=1, highlightbackground=BORDER)
         cpu_col.pack(side="left", fill="both", expand=True, padx=(0, 8))
@@ -932,25 +859,24 @@ class MainWindow:
                  fg="#0071C5", bg=BG_CARD).pack(anchor="w", pady=(0, 4))
         self._gauges["cpu_usage"] = gauge(cpu_col, "Usage",  "#ffffff", "%",  100)
         self._gauges["cpu_temp"]  = gauge(cpu_col, "Temp",   "#f87171", "°C", self._limits.get("cpu_temp",  95))
-        self._gauges["cpu_power"] = gauge(cpu_col, "Power",  "#ffffff", "W",  self._limits.get("cpu_power",  65))
+        self._gauges["cpu_power"] = gauge(cpu_col, "Power",  "#ffffff", "W",  self._limits.get("cpu_power", 65))
 
-        # GPU column
         gpu_col = tk.Frame(gauges_row, bg=BG_CARD, padx=14, pady=12,
                            highlightthickness=1, highlightbackground=BORDER)
         gpu_col.pack(side="left", fill="both", expand=True, padx=(8, 0))
         tk.Label(gpu_col, text="GPU", font=("Segoe UI", 10, "bold"),
                  fg=ACCENT3, bg=BG_CARD).pack(anchor="w", pady=(0, 4))
-        self._gauges["gpu_usage"] = gauge(gpu_col, "Usage",  "#FFFFFF",   "%",  100)
-        self._gauges["gpu_temp"]  = gauge(gpu_col, "Temp",   "#76B900", "°C", self._limits.get("gpu_temp",  95))
-        self._gauges["gpu_power"] = gauge(gpu_col, "Power",  "#FFFFFF",    "W",  self._limits.get("gpu_power",  100))
+        self._gauges["gpu_usage"] = gauge(gpu_col, "Usage",  "#ffffff",  "%",  100)
+        self._gauges["gpu_temp"]  = gauge(gpu_col, "Temp",   "#76B900",  "°C", self._limits.get("gpu_temp",  95))
+        self._gauges["gpu_power"] = gauge(gpu_col, "Power",  "#ffffff",  "W",  self._limits.get("gpu_power", 100))
 
-        # ── Fan mode cards ────────────────────────────────────────────────────
+        # Fan mode cards
         tk.Label(body, text="FAN MODE", font=("Consolas", 8),
                  fg=TEXT_DIM, bg=BG).pack(anchor="w", pady=(0, 6))
 
         FAN_MODES = [
             (keyboard.FAN_AUTO, "Auto", "Automatic Fans Speed", "#247AFD"),
-            (keyboard.FAN_MAX,  "Max",  "Maximum Fans Speed",     "#ff0f0f"),
+            (keyboard.FAN_MAX,  "Max",  "Maximum Fans Speed",   "#ff0f0f"),
         ]
         self._fan_cards = {}
 
@@ -1004,18 +930,13 @@ class MainWindow:
         val_lbl.config(text=f"{int(value)}{unit}", fg=TEXT_DIM)
 
     def _poll_fan_status(self):
-        """
-        DLL call on main thread, psutil/nvml in a pre-created executor.
-        Never spawns new threads from inside a root.after() callback —
-        that triggers the Python 3.13 Windows Store interpreter crash.
-        """
         if not hasattr(self, "_fan_executor"):
             import concurrent.futures
             self._fan_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
 
         r = {}
 
-        # DLL call — must be on main thread (COM STA)
+        # DLL call — main thread only (COM STA)
         try:
             s = keyboard.fan_get_status()
             r["CPU_FAN_rpm"] = s.get("CPU_FAN_rpm")
@@ -1024,7 +945,6 @@ class MainWindow:
             r["gpu_temp"]    = s.get("gpu_temp")
         except: pass
 
-        # psutil/nvml — submit to executor (already-running thread pool, no new spawn)
         def _sys_fetch():
             out = {}
             try: out["cpu_usage"] = get_cpu_usage()
@@ -1043,7 +963,6 @@ class MainWindow:
             try:
                 sys_r = f.result()
                 r.update(sys_r)
-                # prefer EC gpu_temp over nvml if valid
                 if r.get("gpu_temp") in (None, 0) and sys_r.get("gpu_temp"):
                     r["gpu_temp"] = sys_r["gpu_temp"]
             except: pass
@@ -1053,12 +972,10 @@ class MainWindow:
         self._fan_poll = self.root.after(750, self._poll_fan_status)
 
     def _apply_poll(self, r):
-        # Speedometers
         if hasattr(self, "_cpu_fan_update"):
             self._cpu_fan_update(r.get("CPU_FAN_rpm"))
         if hasattr(self, "_gpu_fan_update"):
             self._gpu_fan_update(r.get("GPU_FAN_rpm"))
-        # Bar gauges
         for k in ("cpu_temp", "cpu_usage", "gpu_usage", "gpu_temp", "gpu_power"):
             self._update_gauge(k, r.get(k))
         self._update_gauge("cpu_power", None)
@@ -1102,7 +1019,6 @@ class MainWindow:
         toggle_row("Boot Effect", "Show RGB animation on laptop startup",
                    True, lambda on: keyboard.override_boot_effect(not on))
 
-        # Sleep timer card
         timer_card = self._card(body)
         timer_card.pack(fill="x", pady=5)
         timer_inner = tk.Frame(timer_card, bg=BG_CARD, padx=18, pady=12)
@@ -1135,8 +1051,25 @@ class MainWindow:
                  font=("Consolas",7), fg=TEXT_DIM, bg=BG_CARD).pack()
 
         tk.Frame(body, bg=BORDER, height=1).pack(fill="x", pady=(14,10))
-        tk.Label(body, text="INPUT", font=("Consolas",8),
+        tk.Label(body, text="UPDATES", font=("Consolas",8),
                  fg=TEXT_DIM, bg=BG).pack(anchor="w", pady=(0,6))
+
+        update_card = self._card(body)
+        update_card.pack(fill="x", pady=5)
+        update_inner = tk.Frame(update_card, bg=BG_CARD, padx=18, pady=12)
+        update_inner.pack(fill="x")
+        update_txt = tk.Frame(update_inner, bg=BG_CARD)
+        update_txt.pack(side="left", fill="both", expand=True)
+        tk.Label(update_txt, text="Check for Updates", font=("Segoe UI",11,"bold"),
+                 fg=TEXT, bg=BG_CARD, anchor="w").pack(fill="x")
+        self._update_status_lbl = tk.Label(update_txt, text=self._get_update_status(),
+                 font=("Segoe UI",9), fg=TEXT_DIM, bg=BG_CARD, anchor="w")
+        self._update_status_lbl.pack(fill="x")
+        check_btn = tk.Label(update_inner, text="  Check  ",
+                             font=("Consolas", 9, "bold"),
+                             bg=ACCENT, fg="white", cursor="hand2", padx=4, pady=4)
+        check_btn.pack(side="right")
+        check_btn.bind("<Button-1>", lambda e: self._manual_update_check())
 
         toggle_row("Touchpad", "Toggle touchpad on/off",
                    True, self._toggle_touchpad)
@@ -1154,10 +1087,46 @@ class MainWindow:
     def _bind_shortcuts(self):
         from hotkeys import HotkeyManager
         self._hotkeys = HotkeyManager(
-            on_effect=     lambda e: self.root.after(0, lambda e=e: self._activate_effect(e)),
-            on_brightness= lambda d: self.root.after(0, lambda d=d: self._brightness_delta(d)),
+            on_effect=      lambda e: self.root.after(0, lambda e=e: self._activate_effect(e)),
+            on_brightness=  lambda d: self.root.after(0, lambda d=d: self._brightness_delta(d)),
+            on_tray_toggle= lambda:   self.root.after(0, self._toggle_window),
         )
         self._hotkeys.start()
+
+    def _get_update_status(self) -> str:
+        try:
+            from updater import get_last_check, get_local_version
+            v    = get_local_version()
+            last = get_last_check()
+            if last is None:
+                return f"v{v} — never checked"
+            return f"v{v} — last checked {last.strftime('%Y-%m-%d %H:%M')} UTC"
+        except Exception:
+            return "Update info unavailable"
+
+    def _manual_update_check(self):
+        if hasattr(self, "_update_status_lbl"):
+            self._update_status_lbl.config(text="Checking…")
+        try:
+            from updater import check_for_updates, prompt_and_update
+            check_for_updates(
+                on_update_available=lambda v: prompt_and_update(self.root, v),
+                force=True
+            )
+            self.root.after(3000, lambda: self._update_status_lbl.config(
+                text=self._get_update_status()) if hasattr(self, "_update_status_lbl") else None)
+        except Exception as e:
+            print(f"[UPDATE] Manual check failed: {e}")
+            if hasattr(self, "_update_status_lbl"):
+                self._update_status_lbl.config(text=f"Error: {e}")
+
+    def _toggle_window(self):
+        if self.root.winfo_viewable():
+            self.root.withdraw()
+        else:
+            self.root.deiconify()
+            self.root.lift()
+            self.root.focus_force()
 
     def _brightness_delta(self, delta):
         cur = _widgets["bri_var"].get() if "bri_var" in _widgets else _state["brightness"]

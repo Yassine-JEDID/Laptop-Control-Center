@@ -40,6 +40,7 @@
     <Compile Include="threads.py">
       <Publish>True</Publish>
     </Compile>
+    <Compile Include="updater.py" />
   </ItemGroup>
   <ItemGroup>
     <Compile Include="InsydeDCHU.dll">
