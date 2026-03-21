@@ -18,7 +18,7 @@ _mutex = ctypes.windll.kernel32.CreateMutexW(None, False, "GigabyteControlCenter
 if ctypes.windll.kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
     # Find the existing window and bring it to front
     import ctypes.wintypes
-    hwnd = ctypes.windll.user32.FindWindowW(None, "KeyLight — Keyboard RGB")
+    hwnd = ctypes.windll.user32.FindWindowW(None, "Control Center")
     if hwnd:
         ctypes.windll.user32.ShowWindow(hwnd, 9)   # SW_RESTORE
         ctypes.windll.user32.SetForegroundWindow(hwnd)
@@ -197,9 +197,9 @@ def main():
     _root.protocol("WM_DELETE_WINDOW", _on_close)
 
     _icon = pystray.Icon(
-        "KeyLight",
+        "Control Center",
         _create_tray_icon(),
-        "KeyLight — Keyboard RGB",
+        "Control Center",
         menu=_build_tray_menu(),
     )
 

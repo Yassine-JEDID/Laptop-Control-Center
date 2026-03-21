@@ -159,7 +159,7 @@ def check_for_updates(on_update_available=None, force=False):
 def _do_update(new_version: int):
     try:
         tmp = tempfile.NamedTemporaryFile(
-            suffix=".exe", delete=False, prefix="KeyLight_update_")
+            suffix=".exe", delete=False, prefix="ControlCenter_update_")
         tmp.close()
         print("[UPDATE] Downloading installer...")
         _drive_download(INSTALLER_FILE_ID, tmp.name)
