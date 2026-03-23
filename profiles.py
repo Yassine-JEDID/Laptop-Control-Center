@@ -1,7 +1,7 @@
-﻿"""
+"""
 profiles.py
 -----------
-Save/load named color profiles to Documents/GigabyteControlCenter/
+Save/load named color profiles to Documents/ControlCenter/
 Also persists the last used color/effect so it restores on startup.
 Also persists monitor gauge limits (CPU/GPU TDP, fan max RPM).
 """
@@ -9,8 +9,10 @@ Also persists monitor gauge limits (CPU/GPU TDP, fan max RPM).
 import json
 from pathlib import Path
 
+_PV = "443210c766606681dab98678c72b83ed"  # profiles schema version
+
 # Folder in Documents
-_FOLDER         = Path.home() / "Documents" / "GigabyteControlCenter"
+_FOLDER         = Path.home() / "Documents" / "ControlCenter"
 PROFILES_PATH   = _FOLDER / "profiles.json"
 LAST_STATE_PATH = _FOLDER / "last_state.json"
 SETTINGS_PATH   = _FOLDER / "settings.json"
@@ -20,8 +22,8 @@ _DEFAULT_LIMITS = {
     "cpu_temp":  100,   # °C
     "gpu_power": 80,    # W
     "gpu_temp":  100,   # °C
-    "CPU_FAN_rpm":  6000,  # RPM
-    "GPU_FAN_rpm":  6000,  # RPM
+    "fan1_rpm":  6000,  # RPM
+    "fan2_rpm":  6000,  # RPM
 }
 
 
