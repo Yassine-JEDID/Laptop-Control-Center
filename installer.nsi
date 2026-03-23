@@ -3,9 +3,8 @@
 ;  Build with: makensis installer.nsi
 ;  Requires: NSIS 3.x  (https://nsis.sourceforge.io)
 ;
-;  Place this file next to the "Control Center" dist folder:
-;    Control Center\   ← PyInstaller output folder
-;    installer.nsi
+;  Place this file next to:
+;    dist\ControlCenter.exe   ← Nuitka onefile output
 ;    rgboff.ico
 ; ============================================================
 
@@ -15,7 +14,7 @@ Unicode True
 !define APP_NAME        "Control Center"
 !define APP_VERSION     "1.0"
 !define APP_PUBLISHER   "YassineJEDID"
-!define APP_EXE         "Control Center.exe"
+!define APP_EXE         "ControlCenter.exe"
 !define INSTALL_DIR     "$PROGRAMFILES64\${APP_NAME}"
 !define REG_KEY         "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}"
 
@@ -29,10 +28,6 @@ SetCompressor   /SOLID lzma
 BrandingText    "${APP_PUBLISHER}"
 
 ; ── Icons ───────────────────────────────────────────────────
-!ifdef NSIS_UNICODE
-  Icon "rgboff.ico"
-  UninstallIcon "rgboff.ico"
-!endif
 Icon            "rgboff.ico"
 UninstallIcon   "rgboff.ico"
 
@@ -45,7 +40,6 @@ UninstallIcon   "rgboff.ico"
 !define MUI_WELCOMEPAGE_TEXT            "This wizard will install ${APP_NAME} ${APP_VERSION} on your computer.$\n$\nClick Next to continue."
 !define MUI_FINISHPAGE_RUN              "$INSTDIR\${APP_EXE}"
 !define MUI_FINISHPAGE_RUN_TEXT         "Launch ${APP_NAME}"
-!define MUI_FINISHPAGE_SHOWREADME       ""
 !define MUI_ABORTWARNING
 
 !insertmacro MUI_PAGE_WELCOME
@@ -63,13 +57,13 @@ Section "Main" SecMain
 
   SetOutPath "$INSTDIR"
 
-  ; Copy everything from the PyInstaller dist folder
-  File /r "dist\Control Center\*.*"
+  ; Nuitka onefile — single exe
+  File "dist\${APP_EXE}"
 
   ; Write uninstaller
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 
-  ; Registry — Add/Remove Programs entry
+  ; Registry — Add/Remove Programs
   WriteRegStr   HKLM "${REG_KEY}" "DisplayName"      "${APP_NAME}"
   WriteRegStr   HKLM "${REG_KEY}" "DisplayVersion"   "${APP_VERSION}"
   WriteRegStr   HKLM "${REG_KEY}" "Publisher"        "${APP_PUBLISHER}"
@@ -79,7 +73,7 @@ Section "Main" SecMain
   WriteRegDWORD HKLM "${REG_KEY}" "NoModify"         1
   WriteRegDWORD HKLM "${REG_KEY}" "NoRepair"         1
 
-  ; Set exe to always run as admin (avoids UAC prompt each time)
+  ; Always run as admin
   WriteRegStr HKLM "SOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers" \
                    "$INSTDIR\${APP_EXE}" "RUNASADMIN"
 
@@ -92,27 +86,25 @@ Section "Main" SecMain
   CreateShortcut  "$DESKTOP\${APP_NAME}.lnk" \
                   "$INSTDIR\${APP_EXE}" "" "$INSTDIR\${APP_EXE}" 0
 
-  ; Auto-start with Windows
+  ; Auto-start with Windows (hidden in tray)
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Run" \
-              "${APP_NAME}" '"$INSTDIR\${APP_EXE}"'
+              "${APP_NAME}" '"$INSTDIR\${APP_EXE}" --tray'
 
 SectionEnd
 
 ; ── Uninstaller Section ──────────────────────────────────────
 Section "Uninstall"
 
-  ; Kill running instance first
   ExecWait 'taskkill /f /im "${APP_EXE}"'
 
-  ; Remove files
-  RMDir /r "$INSTDIR"
+  Delete "$INSTDIR\${APP_EXE}"
+  Delete "$INSTDIR\Uninstall.exe"
+  RMDir  "$INSTDIR"
 
-  ; Remove shortcuts
   Delete "$DESKTOP\${APP_NAME}.lnk"
   RMDir /r "$SMPROGRAMS\${APP_NAME}"
 
-  ; Remove registry entries
-  DeleteRegKey HKLM "${REG_KEY}"
+  DeleteRegKey  HKLM "${REG_KEY}"
   DeleteRegValue HKLM "SOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers" \
                       "$INSTDIR\${APP_EXE}"
   DeleteRegValue HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "${APP_NAME}"
