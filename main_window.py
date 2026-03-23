@@ -21,9 +21,9 @@ BG        = "#0f0f12"
 BG_PANEL  = "#13131a"
 BG_CARD   = "#1a1a24"
 BG_HOVER  = "#202030"
-ACCENT    = "#00ccff"      # sky blue
-ACCENT2   = "#f472b6"      # pink
-ACCENT3   = "#76B900"      # sky blue
+ACCENT    = "#00ccff"
+ACCENT2   = "#f472b6"
+ACCENT3   = "#76B900"
 TEXT      = "#f1f0f5"
 TEXT_DIM  = "#6b6880"
 BORDER    = "#262636"
@@ -177,8 +177,8 @@ class MainWindow:
         last = load_last_state()
         if last is None:
             last = {"r": 255, "g": 60, "b": 180, "brightness": 200, "effect": "static"}
-        _state["color"]      = (last["r"], last["g"], last["b"])
-        _state["brightness"] = last["brightness"]
+        _state["color"]      = (int(last["r"]), int(last["g"]), int(last["b"]))
+        _state["brightness"] = int(last["brightness"])
 
         self._build_ui()
         self._bind_shortcuts()
@@ -538,7 +538,6 @@ class MainWindow:
         self._update_kb(*_state["color"])
 
     def _apply_brightness(self, r, g, b):
-        """Scale RGB by current brightness (0-255)."""
         bri = _state.get("brightness", 255)
         f   = bri / 255.0
         return int(r * f), int(g * f), int(b * f)
@@ -808,7 +807,6 @@ class MainWindow:
         self._limits = load_limits()
         self._gauges = {}
 
-        # Speedometers
         speedo_row = tk.Frame(body, bg=BG)
         speedo_row.pack(fill="x", pady=(0, 16))
 
@@ -833,7 +831,6 @@ class MainWindow:
             gpu_side, get_gpu_name(), ACCENT3, gpu_max_rpm)
         gpu_speedo.pack(pady=4)
 
-        # Bar gauges
         gauges_row = tk.Frame(body, bg=BG)
         gauges_row.pack(fill="x", pady=(0, 16))
 
@@ -870,7 +867,6 @@ class MainWindow:
         self._gauges["gpu_temp"]  = gauge(gpu_col, "Temp",   "#76B900",  "°C", self._limits.get("gpu_temp",  95))
         self._gauges["gpu_power"] = gauge(gpu_col, "Power",  "#ffffff",  "W",  self._limits.get("gpu_power", 100))
 
-        # Fan mode cards
         tk.Label(body, text="FAN MODE", font=("Consolas", 8),
                  fg=TEXT_DIM, bg=BG).pack(anchor="w", pady=(0, 6))
 
@@ -933,10 +929,11 @@ class MainWindow:
         if not hasattr(self, "_fan_executor"):
             import concurrent.futures
             self._fan_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+            self._fan_sys_result = None
 
         r = {}
 
-        # DLL call — main thread only (COM STA)
+        # DLL call — main thread only
         try:
             s = keyboard.fan_get_status()
             r["CPU_FAN_rpm"] = s.get("CPU_FAN_rpm")
@@ -945,6 +942,17 @@ class MainWindow:
             r["gpu_temp"]    = s.get("gpu_temp")
         except: pass
 
+        # Apply previous sys result if ready (written by executor thread)
+        if self._fan_sys_result is not None:
+            sys_r = self._fan_sys_result
+            self._fan_sys_result = None
+            r.update(sys_r)
+            if r.get("gpu_temp") in (None, 0) and sys_r.get("gpu_temp"):
+                r["gpu_temp"] = sys_r["gpu_temp"]
+
+        self._apply_poll(r)
+
+        # Submit new sys fetch — only writes to self._fan_sys_result, no tkinter calls
         def _sys_fetch():
             out = {}
             try: out["cpu_usage"] = get_cpu_usage()
@@ -955,20 +963,9 @@ class MainWindow:
                 out["gpu_power"] = g.get("power")
                 out["gpu_temp"]  = g.get("temp")
             except: pass
-            return out
+            self._fan_sys_result = out  # plain assignment, GIL-safe
 
-        fut = self._fan_executor.submit(_sys_fetch)
-
-        def _on_done(f):
-            try:
-                sys_r = f.result()
-                r.update(sys_r)
-                if r.get("gpu_temp") in (None, 0) and sys_r.get("gpu_temp"):
-                    r["gpu_temp"] = sys_r["gpu_temp"]
-            except: pass
-            self.root.after(0, lambda: self._apply_poll(r))
-
-        fut.add_done_callback(_on_done)
+        self._fan_executor.submit(_sys_fetch)
         self._fan_poll = self.root.after(750, self._poll_fan_status)
 
     def _apply_poll(self, r):
@@ -1071,6 +1068,10 @@ class MainWindow:
         check_btn.pack(side="right")
         check_btn.bind("<Button-1>", lambda e: self._manual_update_check())
 
+        tk.Frame(body, bg=BORDER, height=1).pack(fill="x", pady=(14,10))
+        tk.Label(body, text="INPUT", font=("Consolas",8),
+                 fg=TEXT_DIM, bg=BG).pack(anchor="w", pady=(0,6))
+
         toggle_row("Touchpad", "Toggle touchpad on/off",
                    True, self._toggle_touchpad)
 
@@ -1095,12 +1096,11 @@ class MainWindow:
 
     def _get_update_status(self) -> str:
         try:
-            from updater import get_last_check, get_local_version
-            v    = get_local_version()
+            from updater import get_last_check, LOCAL_VERSION
             last = get_last_check()
             if last is None:
-                return f"v{v} — never checked"
-            return f"v{v} — last checked {last.strftime('%Y-%m-%d %H:%M')} UTC"
+                return f"v{LOCAL_VERSION} — never checked"
+            return f"v{LOCAL_VERSION} — last checked {last.strftime('%Y-%m-%d')}"
         except Exception:
             return "Update info unavailable"
 
