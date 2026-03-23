@@ -1,4 +1,4 @@
-﻿"""
+"""
 monitor.py
 ----------
 CPU and GPU monitoring.
@@ -8,6 +8,8 @@ CPU and GPU monitoring.
 """
 
 import re
+
+_MV = "b1d8b1fe4835bda9324964a3a9b904aa"  # monitor api version
 
 _nvml_ok     = False
 _nvml_handle = None
