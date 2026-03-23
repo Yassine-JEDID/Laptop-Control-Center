@@ -1,4 +1,4 @@
-﻿"""
+"""
 keyboard_view.py
 ----------------
 Draws a full keyboard (with numpad) using tkinter Canvas.
