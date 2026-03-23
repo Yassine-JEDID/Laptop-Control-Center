@@ -1,4 +1,4 @@
-﻿"""
+"""
 hotkeys.py
 ----------
 Global keyboard shortcuts for Control Center.
@@ -72,17 +72,6 @@ class HotkeyManager:
                 pressed.discard(key)
 
             self._listener = kb.Listener(on_press=on_press, on_release=on_release)
-            self._listener.daemon = True
-            self._listener.start()
-            print("[OK] Global hotkeys — Alt+Numpad */: cycle | Alt+Numpad +-: brightness | Alt+Esc: toggle")
-
-        except ImportError:
-            print("[WARN] pynput not installed — hotkeys disabled.")
-
-    def stop(self):
-        if self._listener:
-            self._listener.stop()
-            self._listener = None
             self._listener.daemon = True
             self._listener.start()
             print("[OK] Global hotkeys — Alt+Numpad */: cycle | Alt+Numpad +-: brightness | Alt+Esc: toggle")
