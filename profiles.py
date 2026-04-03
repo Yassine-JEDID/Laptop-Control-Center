@@ -17,13 +17,18 @@ PROFILES_PATH   = _FOLDER / "profiles.json"
 LAST_STATE_PATH = _FOLDER / "last_state.json"
 SETTINGS_PATH   = _FOLDER / "settings.json"
 
+# FIX: fan RPM keys renamed from fan1_rpm/fan2_rpm → CPU_FAN_rpm/GPU_FAN_rpm
+#      to match dll_bridge.fan_get_status() output and the load calls in
+#      main_window._build_fan_page() (self._limits.get("CPU_FAN_rpm", 8000)).
+#      The old names meant saved RPM limits were never applied to the
+#      speedometer max scale — it always fell back to the hardcoded 8000.
 _DEFAULT_LIMITS = {
-    "cpu_power": 65,    # W
-    "cpu_temp":  100,   # °C
-    "gpu_power": 80,    # W
-    "gpu_temp":  100,   # °C
-    "fan1_rpm":  6000,  # RPM
-    "fan2_rpm":  6000,  # RPM
+    "cpu_power":   65,    # W
+    "cpu_temp":   100,    # °C
+    "gpu_power":   80,    # W
+    "gpu_temp":   100,    # °C
+    "CPU_FAN_rpm": 6000,  # RPM
+    "GPU_FAN_rpm": 6000,  # RPM
 }
 
 

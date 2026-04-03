@@ -170,9 +170,9 @@ class MainWindow:
 
         root.title("Control Center")
         root.geometry(f"{WIN_W}x{WIN_H}")
-        root.minsize(WIN_W, WIN_H)
+        root.minsize(WIN_W, WIN_H)          # keep minimum; window can grow
         root.configure(bg=BG)
-        root.resizable(False, False)
+        root.resizable(True, True)          # FIX: was resizable(False, False)
 
         last = load_last_state()
         if last is None:
@@ -180,12 +180,38 @@ class MainWindow:
         _state["color"]      = (int(last["r"]), int(last["g"]), int(last["b"]))
         _state["brightness"] = int(last["brightness"])
 
+        # ── FIX: start with brightness 0 so the keyboard doesn't flash the
+        #    previous colour at full power before the app has fully loaded.
+        #    We send colour + brightness=0 immediately, then restore the saved
+        #    brightness after the UI is built and any saved effect has started.
+        keyboard.set_colour(*_state["color"])
+        keyboard.set_brightness(0)
+
         self._build_ui()
         self._bind_shortcuts()
         self._show_page("color")
 
         if last.get("effect") and last["effect"] not in (None, "static"):
             self.root.after(200, lambda: self._activate_effect(last["effect"]))
+
+        # Restore saved brightness after a short delay so the effect thread
+        # (if any) has already started its first tick before we open up.
+        self.root.after(400, self._restore_brightness)
+
+    def _restore_brightness(self):
+        """Fade the keyboard up to the saved brightness on startup."""
+        target = _state["brightness"]
+        step   = max(1, target // 20)   # ~20 increments regardless of target value
+
+        def _step(current):
+            nxt = min(current + step, target)
+            keyboard.set_brightness(nxt)
+            if "bri_var"   in _widgets: _widgets["bri_var"].set(nxt)
+            if "bri_label" in _widgets: _widgets["bri_label"].config(text=str(nxt))
+            if nxt < target:
+                self.root.after(20, lambda: _step(nxt))
+
+        _step(0)
 
     # ── Layout ────────────────────────────────────────────────────────────────
 
@@ -233,6 +259,7 @@ class MainWindow:
 
         tk.Frame(self.root, bg=BORDER, width=1).pack(side="left", fill="y")
 
+        # FIX: content area must fill all remaining space so pages can grow
         self._content = tk.Frame(self.root, bg=BG)
         self._content.pack(side="left", fill="both", expand=True)
 
@@ -287,10 +314,28 @@ class MainWindow:
     def _build_color_page(self, parent):
         self._page_header(parent, "Color", "Pick a color for your keyboard")
 
-        body = tk.Frame(parent, bg=BG)
-        body.pack(fill="both", expand=True, padx=32, pady=20)
+        # FIX: outer body scrollable so content survives small window heights
+        scroll_host = tk.Frame(parent, bg=BG)
+        scroll_host.pack(fill="both", expand=True)
+        canvas_s = tk.Canvas(scroll_host, bg=BG, highlightthickness=0)
+        vsb = tk.Scrollbar(scroll_host, orient="vertical", command=canvas_s.yview)
+        inner = tk.Frame(canvas_s, bg=BG)
+        inner.bind("<Configure>",
+            lambda e: canvas_s.configure(scrollregion=canvas_s.bbox("all")))
+        canvas_s.create_window((0, 0), window=inner, anchor="nw")
+        canvas_s.configure(yscrollcommand=vsb.set)
+        canvas_s.pack(side="left", fill="both", expand=True)
+        vsb.pack(side="right", fill="y")
+        canvas_s.bind("<MouseWheel>",
+            lambda e: canvas_s.yview_scroll(-1*(e.delta//120), "units"))
 
-        left = tk.Frame(body, bg=BG)
+        body = tk.Frame(inner, bg=BG, padx=32, pady=20)
+        body.pack(fill="both", expand=True)
+
+        top_row = tk.Frame(body, bg=BG)
+        top_row.pack(fill="x")
+
+        left = tk.Frame(top_row, bg=BG)
         left.pack(side="left", anchor="n")
 
         self._wheel = ColorWheel(left, on_color=self._on_wheel_color)
@@ -308,7 +353,7 @@ class MainWindow:
             lbl.pack()
             _widgets[f"{key}_label"] = lbl
 
-        right = tk.Frame(body, bg=BG)
+        right = tk.Frame(top_row, bg=BG)
         right.pack(side="left", padx=(24, 0), anchor="n", fill="both", expand=True)
 
         tk.Label(right, text="PREVIEW", font=("Consolas", 8),
@@ -363,8 +408,8 @@ class MainWindow:
             btn.pack_propagate(False)
             btn.bind("<Button-1>", lambda e,r=r,g=g,b=b: self._apply_color(r,g,b))
 
-        tk.Frame(parent, bg=BORDER, height=1).pack(fill="x", padx=32)
-        kb_bar = tk.Frame(parent, bg=BG, padx=32, pady=16)
+        tk.Frame(body, bg=BORDER, height=1).pack(fill="x", pady=(16, 0))
+        kb_bar = tk.Frame(body, bg=BG, pady=16)
         kb_bar.pack(fill="x")
         tk.Label(kb_bar, text="", font=("Consolas", 8),
                  fg=TEXT_DIM, bg=BG).pack(anchor="w", pady=(0,8))
