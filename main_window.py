@@ -7,6 +7,7 @@ Control Center UI — sidebar navigation, no ttk notebook.
 import tkinter as tk
 import ctypes
 import math
+import traceback
 
 from dll_bridge    import keyboard
 import dll_bridge as _dll_bridge
@@ -168,11 +169,16 @@ class MainWindow:
         self._power_poll   = None
         self._fan_poll     = None
 
+        # FIX: route Tkinter callback exceptions through the crash logger so
+        # full tracebacks appear in crash.log and in the terminal instead of
+        # being cut off after the single "Exception in Tkinter callback" line.
+        root.report_callback_exception = self._report_tk_exception
+
         root.title("Control Center")
         root.geometry(f"{WIN_W}x{WIN_H}")
-        root.minsize(WIN_W, WIN_H)          # keep minimum; window can grow
+        root.minsize(WIN_W, WIN_H)
         root.configure(bg=BG)
-        root.resizable(True, True)          # FIX: was resizable(False, False)
+        root.resizable(True, True)
 
         last = load_last_state()
         if last is None:
@@ -180,10 +186,7 @@ class MainWindow:
         _state["color"]      = (int(last["r"]), int(last["g"]), int(last["b"]))
         _state["brightness"] = int(last["brightness"])
 
-        # ── FIX: start with brightness 0 so the keyboard doesn't flash the
-        #    previous colour at full power before the app has fully loaded.
-        #    We send colour + brightness=0 immediately, then restore the saved
-        #    brightness after the UI is built and any saved effect has started.
+        # Start at brightness 0 so there is no colour flash on startup.
         keyboard.set_colour(*_state["color"])
         keyboard.set_brightness(0)
 
@@ -194,14 +197,25 @@ class MainWindow:
         if last.get("effect") and last["effect"] not in (None, "static"):
             self.root.after(200, lambda: self._activate_effect(last["effect"]))
 
-        # Restore saved brightness after a short delay so the effect thread
-        # (if any) has already started its first tick before we open up.
+        # Fade up to the saved brightness after the effect thread has started.
         self.root.after(400, self._restore_brightness)
 
+    @staticmethod
+    def _report_tk_exception(exc_type, exc_value, exc_tb):
+        """Full traceback to terminal and crash.log instead of just the header line."""
+        import os, sys
+        msg = "".join(traceback.format_exception(exc_type, exc_value, exc_tb))
+        print(msg, end="")
+        try:
+            base = os.path.dirname(os.path.abspath(sys.executable))
+            with open(os.path.join(base, "crash.log"), "a") as f:
+                f.write(msg)
+        except Exception:
+            pass
+
     def _restore_brightness(self):
-        """Fade the keyboard up to the saved brightness on startup."""
         target = _state["brightness"]
-        step   = max(1, target // 20)   # ~20 increments regardless of target value
+        step   = max(1, target // 20)
 
         def _step(current):
             nxt = min(current + step, target)
@@ -259,7 +273,6 @@ class MainWindow:
 
         tk.Frame(self.root, bg=BORDER, width=1).pack(side="left", fill="y")
 
-        # FIX: content area must fill all remaining space so pages can grow
         self._content = tk.Frame(self.root, bg=BG)
         self._content.pack(side="left", fill="both", expand=True)
 
@@ -314,7 +327,6 @@ class MainWindow:
     def _build_color_page(self, parent):
         self._page_header(parent, "Color", "Pick a color for your keyboard")
 
-        # FIX: outer body scrollable so content survives small window heights
         scroll_host = tk.Frame(parent, bg=BG)
         scroll_host.pack(fill="both", expand=True)
         canvas_s = tk.Canvas(scroll_host, bg=BG, highlightthickness=0)
@@ -863,7 +875,7 @@ class MainWindow:
         cpu_side.pack(side="left", fill="both", expand=True, padx=(0, 8))
         tk.Label(cpu_side, text="CPU FAN", font=("Consolas", 8, "bold"),
                  fg="#fb923c", bg=BG_CARD).pack()
-        cpu_speedo, self._cpu_fan_update = self._make_speedometer(
+        cpu_speedo, _cpu_update = self._make_speedometer(
             cpu_side, get_cpu_name(), "#fb923c", cpu_max_rpm)
         cpu_speedo.pack(pady=4)
 
@@ -872,9 +884,17 @@ class MainWindow:
         gpu_side.pack(side="left", fill="both", expand=True, padx=(8, 0))
         tk.Label(gpu_side, text="GPU FAN", font=("Consolas", 8, "bold"),
                  fg=ACCENT3, bg=BG_CARD).pack()
-        gpu_speedo, self._gpu_fan_update = self._make_speedometer(
+        gpu_speedo, _gpu_update = self._make_speedometer(
             gpu_side, get_gpu_name(), ACCENT3, gpu_max_rpm)
         gpu_speedo.pack(pady=4)
+
+        # FIX: keep the update callback on the canvas widget itself, not on
+        # self._cpu_fan_update / self._gpu_fan_update.  Storing them on self
+        # meant a second visit to the fan page would overwrite them while the
+        # previous poll timer was still running and calling the old (now stale)
+        # references pointing at destroyed canvas items.
+        self._fan_canvas_cpu = cpu_speedo   # canvas carries ._update closure
+        self._fan_canvas_gpu = gpu_speedo
 
         gauges_row = tk.Frame(body, bg=BG)
         gauges_row.pack(fill="x", pady=(0, 16))
@@ -971,6 +991,15 @@ class MainWindow:
         val_lbl.config(text=f"{int(value)}{unit}", fg=TEXT_DIM)
 
     def _poll_fan_status(self):
+        # FIX: bail out immediately if the user has already navigated away.
+        # The old code let the poll keep firing after _fan_poll was cancelled
+        # in _show_page, because after_cancel only stops the *next* scheduled
+        # call — a callback already mid-execution still completes and
+        # reschedules itself, keeping the poll alive indefinitely and calling
+        # _apply_poll against canvas objects that may have been destroyed.
+        if self._active_page != "fan":
+            return
+
         if not hasattr(self, "_fan_executor"):
             import concurrent.futures
             self._fan_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
@@ -978,26 +1007,27 @@ class MainWindow:
 
         r = {}
 
-        # DLL call — main thread only
         try:
             s = keyboard.fan_get_status()
             r["CPU_FAN_rpm"] = s.get("CPU_FAN_rpm")
             r["GPU_FAN_rpm"] = s.get("GPU_FAN_rpm")
             r["cpu_temp"]    = s.get("cpu_temp")
             r["gpu_temp"]    = s.get("gpu_temp")
-        except: pass
+        except Exception:
+            pass
 
-        # Apply previous sys result if ready (written by executor thread)
-        if self._fan_sys_result is not None:
-            sys_r = self._fan_sys_result
-            self._fan_sys_result = None
+        # Snapshot + clear in two steps is fine under the GIL for a plain
+        # attribute — no lock needed, but we snapshot first so the thread
+        # can immediately write a fresh result without being blocked.
+        sys_r = self._fan_sys_result
+        self._fan_sys_result = None
+        if sys_r is not None:
             r.update(sys_r)
             if r.get("gpu_temp") in (None, 0) and sys_r.get("gpu_temp"):
                 r["gpu_temp"] = sys_r["gpu_temp"]
 
         self._apply_poll(r)
 
-        # Submit new sys fetch — only writes to self._fan_sys_result, no tkinter calls
         def _sys_fetch():
             out = {}
             try: out["cpu_usage"] = get_cpu_usage()
@@ -1008,19 +1038,33 @@ class MainWindow:
                 out["gpu_power"] = g.get("power")
                 out["gpu_temp"]  = g.get("temp")
             except: pass
-            self._fan_sys_result = out  # plain assignment, GIL-safe
+            self._fan_sys_result = out
 
         self._fan_executor.submit(_sys_fetch)
         self._fan_poll = self.root.after(750, self._poll_fan_status)
 
     def _apply_poll(self, r):
-        if hasattr(self, "_cpu_fan_update"):
-            self._cpu_fan_update(r.get("CPU_FAN_rpm"))
-        if hasattr(self, "_gpu_fan_update"):
-            self._gpu_fan_update(r.get("GPU_FAN_rpm"))
+        # FIX: call the update closure via the canvas stored on self, and
+        # wrap every call individually so one dead widget can't abort the rest.
+        try:
+            if hasattr(self, "_fan_canvas_cpu"):
+                self._fan_canvas_cpu._update(r.get("CPU_FAN_rpm"))
+        except Exception:
+            pass
+        try:
+            if hasattr(self, "_fan_canvas_gpu"):
+                self._fan_canvas_gpu._update(r.get("GPU_FAN_rpm"))
+        except Exception:
+            pass
         for k in ("cpu_temp", "cpu_usage", "gpu_usage", "gpu_temp", "gpu_power"):
-            self._update_gauge(k, r.get(k))
-        self._update_gauge("cpu_power", None)
+            try:
+                self._update_gauge(k, r.get(k))
+            except Exception:
+                pass
+        try:
+            self._update_gauge("cpu_power", None)
+        except Exception:
+            pass
 
     # ── Settings Page ─────────────────────────────────────────────────────────
 
