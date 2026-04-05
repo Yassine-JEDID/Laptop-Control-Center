@@ -4,7 +4,7 @@
 ;  Requires: NSIS 3.x  (https://nsis.sourceforge.io)
 ;
 ;  Place this file next to:
-;    dist\ControlCenter.exe   ← Nuitka onefile output
+;    dist\ControlCenter.exe   <- Nuitka onefile output
 ;    rgboff.ico
 ; ============================================================
 
@@ -12,7 +12,7 @@ Unicode True
 
 ; ── Metadata ────────────────────────────────────────────────
 !define APP_NAME        "Control Center"
-!define APP_VERSION     "1.0"
+!define APP_VERSION     "1.02"
 !define APP_PUBLISHER   "YassineJEDID"
 !define APP_EXE         "ControlCenter.exe"
 !define INSTALL_DIR     "$PROGRAMFILES64\${APP_NAME}"
@@ -31,8 +31,10 @@ BrandingText    "${APP_PUBLISHER}"
 Icon            "rgboff.ico"
 UninstallIcon   "rgboff.ico"
 
-; ── Pages ───────────────────────────────────────────────────
+; ── MUI Setup ───────────────────────────────────────────────
 !include "MUI2.nsh"
+!include "Sections.nsh"
+!include "LogicLib.nsh"
 
 !define MUI_ICON                        "rgboff.ico"
 !define MUI_UNICON                      "rgboff.ico"
@@ -42,8 +44,11 @@ UninstallIcon   "rgboff.ico"
 !define MUI_FINISHPAGE_RUN_TEXT         "Launch ${APP_NAME}"
 !define MUI_ABORTWARNING
 
+; ── Custom components page ───────────────────────────────────
+; We use a components page so the user can tick/untick options.
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_DIRECTORY
+!insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
 
@@ -52,15 +57,16 @@ UninstallIcon   "rgboff.ico"
 
 !insertmacro MUI_LANGUAGE "English"
 
-; ── Installer Section ────────────────────────────────────────
-Section "Main" SecMain
+; ── Sections ────────────────────────────────────────────────
+
+; Main install — always required, greyed out
+Section "!${APP_NAME} (required)" SecMain
+
+  SectionIn RO   ; read-only = cannot be unchecked
 
   SetOutPath "$INSTDIR"
-
-  ; Nuitka onefile — single exe
   File "dist\${APP_EXE}"
 
-  ; Write uninstaller
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 
   ; Registry — Add/Remove Programs
@@ -74,25 +80,53 @@ Section "Main" SecMain
   WriteRegDWORD HKLM "${REG_KEY}" "NoRepair"         1
 
   ; Always run as admin
-  WriteRegStr HKLM "SOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers" \
-                   "$INSTDIR\${APP_EXE}" "RUNASADMIN"
+  WriteRegStr HKLM \
+    "SOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers" \
+    "$INSTDIR\${APP_EXE}" "RUNASADMIN"
 
-  ; Start Menu shortcut
+  ; Start Menu + Desktop shortcuts
   CreateDirectory "$SMPROGRAMS\${APP_NAME}"
   CreateShortcut  "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk" \
                   "$INSTDIR\${APP_EXE}" "" "$INSTDIR\${APP_EXE}" 0
-
-  ; Desktop shortcut
   CreateShortcut  "$DESKTOP\${APP_NAME}.lnk" \
                   "$INSTDIR\${APP_EXE}" "" "$INSTDIR\${APP_EXE}" 0
 
-  ; Auto-start with Windows (hidden in tray)
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Run" \
-              "${APP_NAME}" '"$INSTDIR\${APP_EXE}" --tray'
+SectionEnd
+
+; ── Optional: start with Windows ────────────────────────────
+Section "Start with Windows (launch minimized to tray)" SecStartup
+
+  ; Checked by default
+  WriteRegStr HKLM \
+    "Software\Microsoft\Windows\CurrentVersion\Run" \
+    "${APP_NAME}" '"$INSTDIR\${APP_EXE}" --tray'
 
 SectionEnd
 
-; ── Uninstaller Section ──────────────────────────────────────
+; ── Optional: Windows Defender exclusion ────────────────────
+Section "Add Windows Defender exclusion (recommended)" SecDefender
+
+  ; Checked by default.
+  ; PowerShell adds the install folder as an exclusion so Defender
+  ; does not quarantine the unsigned executable.
+  DetailPrint "Adding Windows Defender exclusion for $INSTDIR ..."
+  nsExec::ExecToLog \
+    'powershell -NoProfile -ExecutionPolicy Bypass -Command \
+     "Add-MpPreference -ExclusionPath ''$INSTDIR''"'
+
+SectionEnd
+
+; ── Section descriptions (shown in components page tooltip) ─
+!insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecMain}     \
+    "Installs ${APP_NAME} and creates shortcuts."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecStartup}  \
+    "Automatically starts ${APP_NAME} when Windows boots, minimized to the system tray."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecDefender} \
+    "Tells Windows Defender to ignore the install folder. Recommended because the app is unsigned and may otherwise be quarantined."
+!insertmacro MUI_FUNCTION_DESCRIPTION_END
+
+; ── Uninstaller ─────────────────────────────────────────────
 Section "Uninstall"
 
   ExecWait 'taskkill /f /im "${APP_EXE}"'
@@ -104,9 +138,19 @@ Section "Uninstall"
   Delete "$DESKTOP\${APP_NAME}.lnk"
   RMDir /r "$SMPROGRAMS\${APP_NAME}"
 
-  DeleteRegKey  HKLM "${REG_KEY}"
-  DeleteRegValue HKLM "SOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers" \
-                      "$INSTDIR\${APP_EXE}"
-  DeleteRegValue HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "${APP_NAME}"
+  ; Remove all registry entries
+  DeleteRegKey   HKLM "${REG_KEY}"
+  DeleteRegValue HKLM \
+    "SOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers" \
+    "$INSTDIR\${APP_EXE}"
+  DeleteRegValue HKLM \
+    "Software\Microsoft\Windows\CurrentVersion\Run" \
+    "${APP_NAME}"
+
+  ; Remove Defender exclusion
+  DetailPrint "Removing Windows Defender exclusion ..."
+  nsExec::ExecToLog \
+    'powershell -NoProfile -ExecutionPolicy Bypass -Command \
+     "Remove-MpPreference -ExclusionPath ''$INSTDIR''"'
 
 SectionEnd
