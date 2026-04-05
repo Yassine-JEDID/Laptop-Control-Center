@@ -33,10 +33,12 @@ from main_window import MainWindow, _state
 
 
 def _crash_log(exc_type, exc_value, exc_tb):
+    msg = "".join(traceback.format_exception(exc_type, exc_value, exc_tb))
+    print(msg)
     try:
         base = os.path.dirname(os.path.abspath(sys.executable))
         with open(os.path.join(base, "crash.log"), "a") as f:
-            traceback.print_exception(exc_type, exc_value, exc_tb, file=f)
+            f.write(msg)
     except Exception:
         pass
     sys.__excepthook__(exc_type, exc_value, exc_tb)
@@ -46,6 +48,7 @@ sys.excepthook = _crash_log
 def _thread_excepthook(args):
     _crash_log(args.exc_type, args.exc_value, args.exc_traceback)
 threading.excepthook = _thread_excepthook
+
 
 _root = None
 _app  = None

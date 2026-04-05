@@ -3,25 +3,15 @@ threads.py
 ----------
 Background threads for effects and screen sampling.
 
-Screen sync optimization
-------------------------
-The capture bottleneck was mss/GDI at ~6ms per frame.  Replaced with dxcam
-which uses the Windows DXGI Desktop Duplication API — the same path used by
-OBS and GeForce Experience.  DXGI captures directly from the iGPU display
-pipeline (~1-2ms) and never touches the dGPU, so it has zero impact on games.
+ScreenSampler _process pipeline:
+  1. subsample every 6th pixel
+  2. normalize every pixel to full brightness -> hue only, no brightness info
+  3. filter grey pixels (chroma < 30)
+  4. build chroma-weighted hue histogram (36 bins x 10 degrees)
+  5. find dominant hue bin
+  6. convert dominant hue back to RGB at full saturation, peak=255
 
-Pipeline timing (cropped 1080p):
-    Before:  mss GDI ~6ms  + numpy ~5ms  = ~11ms  (50ms interval = ~16fps)
-    After:   dxcam  ~1ms   + numpy ~0.8ms = ~2ms   (16ms interval = ~50fps)
-
-If dxcam is not installed the code falls back to mss automatically.
-To install:  pip install dxcam
-Add to PyInstaller spec:  hiddenimports=['dxcam']
-
-Effect loop fix
----------------
-All sine multipliers are now integers so frame arrays loop without a seam
-flash.  Cycle length doubled to 240 for smoother motion.
+Effect loop: integer sine multipliers, cycle 240, no seam flash.
 """
 
 import math
@@ -30,19 +20,11 @@ import threading
 import concurrent.futures
 from typing import Callable
 
-_TV = "8124f44cf70b4f2438885033e0c10dfe"  # thread engine version
+_TV = "8124f44cf70b4f2438885033e0c10dfe"
 
-
-# ── Effect thread ─────────────────────────────────────────────────────────────
 
 class EffectThread:
-    """
-    Drives lighting effects using root.after() — no background thread,
-    no time.sleep(). Avoids the Python 3.13 Windows Store daemon-thread
-    + time.sleep crash entirely.
-    """
-
-    CYCLE_LEN = 240   # sin math runs once at build time, not per tick
+    CYCLE_LEN = 240
 
     def __init__(self, effect: str, base_color: tuple, speed: float, callback: Callable):
         self.effect     = effect
@@ -62,7 +44,6 @@ class EffectThread:
         frames = []
 
         if self.effect == "breathing":
-            # k=1: one full sine cycle in n frames — seamless by definition.
             for t in range(n):
                 f = (math.sin(t / n * 2 * math.pi) + 1) / 2
                 frames.append((int(r * f), int(g * f), int(b * f)))
@@ -77,26 +58,21 @@ class EffectThread:
                 ))
 
         elif self.effect == "fire":
-            # FIX: green was sin(a * 1.3) — non-integer k caused a 38-unit
-            # green flash at the seam every cycle.  Changed to k=1.
             for t in range(n):
                 a = t / n * 2 * math.pi
                 frames.append((
-                    min(255, int(200 + 55 * math.sin(a))),   # red:   k=1
-                    max(0,   int(60  + 40 * math.sin(a))),   # green: k=1 (was 1.3)
+                    min(255, int(200 + 55 * math.sin(a))),
+                    max(0,   int(60  + 40 * math.sin(a))),
                     0,
                 ))
 
         elif self.effect == "ocean":
-            # FIX: green was sin(a*0.7), blue was sin(a*0.5+1).
-            # Non-integer k + phase offset caused 40 and 126-unit RGB jumps.
-            # New: green k=1, blue k=2 (two tide cycles — looks like layered waves).
             for t in range(n):
                 a = t / n * 2 * math.pi
                 frames.append((
                     0,
-                    max(80,  int(120 + 80 * math.sin(a))),       # green: k=1
-                    min(255, int(200 + 55 * math.sin(a * 2))),   # blue:  k=2
+                    max(80,  int(120 + 80 * math.sin(a))),
+                    min(255, int(200 + 55 * math.sin(a * 2))),
                 ))
 
         else:
@@ -130,99 +106,16 @@ class EffectThread:
             self.callback(*self._frames[self._idx])
         except Exception:
             pass
-        spd = max(0.1, self.speed)
-        # Always advance 1 frame; speed controls the interval, not the step.
+        spd            = max(0.1, self.speed)
         self._idx      = (self._idx + 1) % len(self._frames)
         interval       = max(11, int(33 / spd))
         self._after_id = self._root.after(interval, self._tick)
 
 
-# ── Capture backend ───────────────────────────────────────────────────────────
-
-def _make_capture_backend():
-    """
-    Returns the fastest available screen capture backend.
-
-    1. dxcam  — DXGI Desktop Duplication.
-                Captures directly from the iGPU display pipeline.
-                ~1-2ms per frame, never touches the dGPU.
-                Works during fullscreen DX11/DX12 games.
-
-    2. mss    — GDI fallback.
-                ~5-8ms per frame, always available.
-
-    Both expose the same interface:
-        .set_region(left, top, width, height)
-        .grab()  -> np.ndarray shape (H, W, 4) BGRA uint8, or None on miss
-        .close()
-    """
-    try:
-        import dxcam                                        # type: ignore
-        _cam = dxcam.create(output_color="BGRA")
-
-        class _DXCam:
-            def __init__(self, cam):
-                self._cam    = cam
-                self._region = None
-
-            def set_region(self, left, top, width, height):
-                # dxcam region = (left, top, right, bottom)
-                self._region = (left, top, left + width, top + height)
-
-            def grab(self):
-                return self._cam.grab(region=self._region)  # ndarray or None
-
-            def close(self):
-                try: self._cam.release()
-                except Exception: pass
-
-        print("[OK] ScreenSampler: dxcam (DXGI iGPU pipeline, ~1ms/frame)")
-        return _DXCam(_cam)
-
-    except Exception as e:
-        print(f"[WARN] dxcam unavailable ({e}), falling back to mss (~6ms/frame)")
-
-    import mss as _mss                                      # type: ignore
-
-    class _Mss:
-        def __init__(self):
-            self._sct    = _mss.mss()
-            self._region = None
-
-        def set_region(self, left, top, width, height):
-            self._region = {"left": left, "top": top,
-                            "width": width, "height": height}
-
-        def grab(self):
-            import numpy as np
-            shot = self._sct.grab(self._region)
-            return np.frombuffer(shot.raw, dtype=np.uint8).reshape(
-                (shot.height, shot.width, 4))
-
-        def close(self):
-            try: self._sct.close()
-            except Exception: pass
-
-    print("[OK] ScreenSampler: mss (GDI fallback)")
-    return _Mss()
-
-
-# ── Screen sampler ────────────────────────────────────────────────────────────
-
 class ScreenSampler:
-    """
-    Samples the dominant colour from the screen and calls callback(r, g, b)
-    whenever it changes by more than THRESHOLD units.
-
-    Runs in a background thread; never touches tkinter directly.
-    Grab and compute run in an executor so they overlap with the sleep.
-
-    With dxcam:  ~2ms total pipeline, 16ms interval → ~50fps perceived
-    With mss:    ~7ms total pipeline, 25ms interval → ~35fps perceived
-    """
-
     LERP      = 0.20
     THRESHOLD = 10
+    INTERVAL  = 0.025
 
     def __init__(self, root_or_callback=None, callback=None):
         if callback is None:
@@ -246,28 +139,23 @@ class ScreenSampler:
             self._thread = None
 
     def _run(self):
-        backend = _make_capture_backend()
-        # Use a shorter interval for dxcam, slightly longer for mss.
-        is_dxcam = type(backend).__name__ == "_DXCam"
-        interval = 0.016 if is_dxcam else 0.025   # seconds
+        import mss
 
-        # Determine crop region: centre 50% of screen, ignoring taskbar/borders.
-        try:
-            import mss as _mss
-            with _mss.mss() as sct:
-                mon = sct.monitors[1]
-                W, H = mon["width"], mon["height"]
-        except Exception:
-            W, H = 1920, 1080
-        mx = W // 4
-        my = H // 4
-        backend.set_region(mx, my, W - 2 * mx, H - 2 * my)
+        sct = mss.mss()
+        mon = sct.monitors[1]
+        W, H = mon["width"], mon["height"]
+        mx, my = W // 4, H // 4
+        region = {
+            "left":   mon["left"] + mx,
+            "top":    mon["top"]  + my,
+            "width":  W - 2 * mx,
+            "height": H - 2 * my,
+        }
 
         executor    = concurrent.futures.ThreadPoolExecutor(max_workers=1)
         pending_fut = None
 
         while self._running:
-            # Consume previous result if ready.
             if pending_fut is not None and pending_fut.done():
                 try:
                     result = pending_fut.result()
@@ -296,60 +184,78 @@ class ScreenSampler:
                 except Exception:
                     pass
 
-            # Submit a new grab+process if the executor is free.
             if pending_fut is None or pending_fut.done():
                 try:
-                    frame = backend.grab()          # ndarray or None
-                    if frame is not None:
-                        pending_fut = executor.submit(self._process, frame)
+                    shot        = sct.grab(region)
+                    raw         = bytes(shot.raw)
+                    w, h        = shot.width, shot.height
+                    pending_fut = executor.submit(self._process, raw, w, h)
                 except Exception:
                     pass
 
-            time.sleep(interval)
+            time.sleep(self.INTERVAL)
 
         executor.shutdown(wait=False)
-        try: backend.close()
+        try: sct.close()
         except Exception: pass
 
     @staticmethod
-    def _process(frame):
-        """
-        Chroma-weighted colour average of a BGRA uint8 numpy array.
-
-        - Stride-6 subsampling: 4× fewer pixels vs stride-3
-        - float32 throughout: no dtype round-trips
-        - Chroma weight: colourful pixels dominate the average
-        - Proportional boost: preserves hue when lifting dim results
-        """
+    def _process(raw, w, h):
         import numpy as np
 
-        s    = frame[::6, ::6, :3].astype(np.float32)   # subsample, drop alpha
+        # step 1: subsample every 6th pixel, drop alpha
+        img  = np.frombuffer(raw, dtype=np.uint8).reshape((h, w, 4))
+        s    = img[::6, ::6, :3].astype(np.float32)
         b_ch = s[:, :, 0].ravel()
         g_ch = s[:, :, 1].ravel()
         r_ch = s[:, :, 2].ravel()
 
-        cmax   = np.maximum(np.maximum(r_ch, g_ch), b_ch)
-        cmin   = np.minimum(np.minimum(r_ch, g_ch), b_ch)
-        chroma = cmax - cmin
+        # step 2: normalize every pixel to full brightness
+        # (100,15,15) and (255,38,38) become identical — same hue, same vote
+        cmax = np.maximum(np.maximum(r_ch, g_ch), b_ch)
+        cmax = np.where(cmax == 0, 1.0, cmax)
+        r_n  = r_ch / cmax * 255.0
+        g_n  = g_ch / cmax * 255.0
+        b_n  = b_ch / cmax * 255.0
 
-        brightness = r_ch + g_ch + b_ch
-        mask  = (chroma > 20) & (brightness > 60) & (brightness < 700)
-        w_arr = chroma[mask]
+        # step 3: filter grey pixels by chroma on normalized values
+        cmin   = np.minimum(np.minimum(r_n, g_n), b_n)
+        chroma = 255.0 - cmin          # 0=grey, 255=fully saturated
+        mask   = chroma > 30
+        r_n, g_n, b_n = r_n[mask], g_n[mask], b_n[mask]
+        chroma = chroma[mask]
 
-        if w_arr.size < 10:
-            tr, tg, tb = int(r_ch.mean()), int(g_ch.mean()), int(b_ch.mean())
-        else:
-            total = float(w_arr.sum())
-            tr    = int(np.dot(r_ch[mask], w_arr) / total)
-            tg    = int(np.dot(g_ch[mask], w_arr) / total)
-            tb    = int(np.dot(b_ch[mask], w_arr) / total)
+        if r_n.size < 10:
+            return 255, 255, 255       # screen is all grey/white
 
-        # Proportional boost — preserves hue unlike bit-shift
-        peak = max(tr, tg, tb)
-        if 0 < peak < 125:
-            scale = 255.0 / peak
-            tr = min(255, int(tr * scale))
-            tg = min(255, int(tg * scale))
-            tb = min(255, int(tb * scale))
+        # step 4: compute hue angle (0-360) for each pixel
+        cmax2 = np.maximum(np.maximum(r_n, g_n), b_n)
+        cmin2 = np.minimum(np.minimum(r_n, g_n), b_n)
+        diff  = np.where(cmax2 - cmin2 == 0, 1.0, cmax2 - cmin2)
+
+        hue = np.where(
+            cmax2 == r_n, ((g_n - b_n) / diff) % 6,
+            np.where(
+                cmax2 == g_n, (b_n - r_n) / diff + 2,
+                              (r_n - g_n) / diff + 4
+            )
+        ) * 60.0                       # 0-360 degrees
+
+        # step 5: chroma-weighted histogram — 36 bins of 10 degrees each
+        BINS    = 36
+        weights, _ = np.histogram(hue, bins=BINS, range=(0.0, 360.0),
+                                  weights=chroma)
+        best_bin   = int(np.argmax(weights))
+        best_hue   = (best_bin + 0.5) * (360.0 / BINS)   # centre of winning bin
+
+        # step 6: convert dominant hue to RGB at full saturation, peak=255
+        h6 = best_hue / 60.0
+        x  = int(255 * (1.0 - abs(h6 % 2 - 1)))
+        if   h6 < 1: tr, tg, tb = 255,   x,   0
+        elif h6 < 2: tr, tg, tb =   x, 255,   0
+        elif h6 < 3: tr, tg, tb =   0, 255,   x
+        elif h6 < 4: tr, tg, tb =   0,   x, 255
+        elif h6 < 5: tr, tg, tb =   x,   0, 255
+        else:        tr, tg, tb = 255,   0,   x
 
         return tr, tg, tb
