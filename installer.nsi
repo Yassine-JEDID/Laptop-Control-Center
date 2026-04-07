@@ -12,7 +12,7 @@ Unicode True
 
 ; ── Metadata ────────────────────────────────────────────────
 !define APP_NAME        "Control Center"
-!define APP_VERSION     "1.02"
+!define APP_VERSION     "1.03"
 !define APP_PUBLISHER   "YassineJEDID"
 !define APP_EXE         "ControlCenter.exe"
 !define INSTALL_DIR     "$PROGRAMFILES64\${APP_NAME}"
@@ -103,16 +103,36 @@ Section "Start with Windows (launch minimized to tray)" SecStartup
 
 SectionEnd
 
-; ── Optional: Windows Defender exclusion ────────────────────
 Section "Add Windows Defender exclusion (recommended)" SecDefender
 
-  ; Checked by default.
-  ; PowerShell adds the install folder as an exclusion so Defender
-  ; does not quarantine the unsigned executable.
-  DetailPrint "Adding Windows Defender exclusion for $INSTDIR ..."
-  nsExec::ExecToLog \
-    'powershell -NoProfile -ExecutionPolicy Bypass -Command \
-     "Add-MpPreference -ExclusionPath ''$INSTDIR''"'
+  DetailPrint "Requesting user confirmation for Defender exclusion..."
+
+  ; Create temporary script
+  SetOutPath "$TEMP"
+  FileOpen $0 "$TEMP\defender_prompt.ps1" w
+
+  FileWrite $0 "$p = '$INSTDIR'$\r$\n"
+  FileWrite $0 "Write-Host ''$\r$\n"
+  FileWrite $0 "Write-Host '===============================' -ForegroundColor Yellow$\r$\n"
+  FileWrite $0 "Write-Host ' Windows Defender Exclusion' -ForegroundColor Yellow$\r$\n"
+  FileWrite $0 "Write-Host '===============================' -ForegroundColor Yellow$\r$\n"
+  FileWrite $0 "Write-Host ''$\r$\n"
+  FileWrite $0 "Write-Host 'The installer wants to add the following folder:'$\r$\n"
+  FileWrite $0 "Write-Host $p -ForegroundColor Cyan$\r$\n"
+  FileWrite $0 "Write-Host ''$\r$\n"
+  FileWrite $0 "$r = Read-Host 'Do you want to allow this? (Y/N)'$\r$\n"
+  FileWrite $0 "if ($r -eq 'Y' -or $r -eq 'y') {$\r$\n"
+  FileWrite $0 "  try { Add-MpPreference -ExclusionPath $p -ErrorAction Stop; Write-Host 'Done.' -ForegroundColor Green }$\r$\n"
+  FileWrite $0 "  catch { Write-Host 'Failed to add exclusion.' -ForegroundColor Red }$\r$\n"
+  FileWrite $0 "} else {$\r$\n"
+  FileWrite $0 "  Write-Host 'Skipped by user.' -ForegroundColor Yellow$\r$\n"
+  FileWrite $0 "}$\r$\n"
+  FileWrite $0 "Read-Host 'Press Enter to continue...'$\r$\n"
+
+  FileClose $0
+
+  ; Execute visibly
+  ExecWait '"powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$TEMP\defender_prompt.ps1"'
 
 SectionEnd
 

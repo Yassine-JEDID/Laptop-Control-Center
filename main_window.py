@@ -487,12 +487,13 @@ class MainWindow:
         self._effect_cards = {}
 
         EFFECTS = [
-            ("screen_sync", "Screen Sync", "Samples dominant color from your screen",  "▶", "#34d399"),
-            ("wave_rgb",    "RGB Wave",    "Full spectrum HSV cycle",                  "▶", ACCENT2),
-            ("breathing",   "Breathing",   "Pulses in and out with your color",        "▶", "#a78bfa"),
-            ("fire",        "Fire",        "Warm flickering flame effect",             "▶", "#fb923c"),
-            ("ocean",       "Ocean",       "Cool shifting blue and green tides",       "▶", ACCENT3),
-            ("static",      "Static",      "Solid color, no animation",               "▶", ACCENT),
+            ("screen_sync",    "Screen Sync",   "Samples dominant color from your screen",       "▶", "#34d399"),
+            ("wave_rgb",       "RGB Wave",      "Full spectrum HSV cycle",                       "▶", ACCENT2),
+            ("breathing",      "Breathing",     "Pulses in and out with your color",             "▶", "#a78bfa"),
+            ("fire",           "Fire",          "Warm flickering flame effect",                  "▶", "#fb923c"),
+            ("ocean",          "Ocean",         "Cool shifting blue and green tides",            "▶", ACCENT3),
+            ("random_flash",   "Random Flash",  "Random vivid colors, fade in 2s, off 1s",      "▶", "#f9a8d4"),
+            ("static",         "Static",        "Solid color, no animation",                    "▶", ACCENT),
         ]
 
         for key, name, desc, icon, color in EFFECTS:

@@ -3,24 +3,62 @@ threads.py
 ----------
 Background threads for effects and screen sampling.
 
-ScreenSampler _process pipeline:
-  1. subsample every 6th pixel
-  2. normalize every pixel to full brightness -> hue only, no brightness info
-  3. filter grey pixels (chroma < 30)
-  4. build chroma-weighted hue histogram (36 bins x 10 degrees)
-  5. find dominant hue bin
-  6. convert dominant hue back to RGB at full saturation, peak=255
-
-Effect loop: integer sine multipliers, cycle 240, no seam flash.
+Effects: breathing, wave_rgb, fire, ocean, random_flash, static
+ScreenSampler: hue histogram, normalize before average, peak=255 guaranteed.
 """
 
 import math
 import time
+import random
 import threading
 import concurrent.futures
 from typing import Callable
 
 _TV = "8124f44cf70b4f2438885033e0c10dfe"
+
+
+# ── Prebuilt vivid colours used by random_flash ───────────────────────────────
+# Full-saturation HSV sweep at value=1, 24 evenly spaced hues.
+# Pre-generated so no runtime math needed — just pick from the list.
+_FLASH_PALETTE = [
+    (255,   0,   0),   # red
+    (255,  64,   0),   # orange-red
+    (255, 128,   0),   # orange
+    (255, 191,   0),   # amber
+    (255, 255,   0),   # yellow
+    (191, 255,   0),   # yellow-green
+    (128, 255,   0),   # lime
+    ( 64, 255,   0),   # green-lime
+    (  0, 255,   0),   # green
+    (  0, 255,  64),   # green-cyan
+    (  0, 255, 128),   # spring
+    (  0, 255, 191),   # cyan-green
+    (  0, 255, 255),   # cyan
+    (  0, 191, 255),   # sky
+    (  0, 128, 255),   # azure
+    (  0,  64, 255),   # blue-azure
+    (  0,   0, 255),   # blue
+    ( 64,   0, 255),   # blue-violet
+    (128,   0, 255),   # violet
+    (191,   0, 255),   # purple
+    (255,   0, 255),   # magenta
+    (255,   0, 191),   # pink-magenta
+    (255,   0, 128),   # hot pink
+    (255,   0,  64),   # rose
+]
+
+
+def _build_fade(r1, g1, b1, r2, g2, b2, steps):
+    """Linear fade from colour1 to colour2 in `steps` frames."""
+    frames = []
+    for i in range(steps):
+        t = i / max(steps - 1, 1)
+        frames.append((
+            int(r1 + (r2 - r1) * t),
+            int(g1 + (g2 - g1) * t),
+            int(b1 + (b2 - b1) * t),
+        ))
+    return frames
 
 
 class EffectThread:
@@ -75,10 +113,50 @@ class EffectThread:
                     min(255, int(200 + 55 * math.sin(a * 2))),
                 ))
 
+        elif self.effect == "random_flash":
+            # Pre-build the full sequence:
+            #   fade-in  (0 → colour)  : 20 frames ~0.3s
+            #   hold on                : 60 frames ~2s
+            #   fade-out (colour → 0)  : 20 frames ~0.3s
+            #   hold off (black)       : 30 frames ~1s
+            # Total per colour: 130 frames.
+            # We pre-generate 8 random colours from the palette (no repeats),
+            # each with the full fade-in/hold/fade-out/off sequence.
+            # The _tick loop replays these frames; when the sequence ends it
+            # rebuilds with a new random selection so the pattern keeps changing.
+            self._frames = self._build_random_flash_frames()
+            return   # skip appending to `frames` below
+
         else:
             frames = [(r, g, b)]
 
         self._frames = frames
+
+    @staticmethod
+    def _build_random_flash_frames():
+        """
+        Pick 8 non-repeating colours from _FLASH_PALETTE and build the full
+        fade-in / hold / fade-out / off frame sequence for each one.
+        """
+        FADE_IN  = 20   # frames  (~0.3s at 33ms/frame)
+        HOLD_ON  = 60   # frames  (~2s)
+        FADE_OUT = 20   # frames  (~0.3s)
+        HOLD_OFF = 30   # frames  (~1s)
+
+        colours = random.sample(_FLASH_PALETTE, 8)
+        frames  = []
+
+        for (r, g, b) in colours:
+            # fade in from black
+            frames += _build_fade(0, 0, 0, r, g, b, FADE_IN)
+            # hold at full colour
+            frames += [(r, g, b)] * HOLD_ON
+            # fade out to black
+            frames += _build_fade(r, g, b, 0, 0, 0, FADE_OUT)
+            # hold black
+            frames += [(0, 0, 0)] * HOLD_OFF
+
+        return frames
 
     def start(self, root=None):
         if root is not None:
@@ -106,8 +184,17 @@ class EffectThread:
             self.callback(*self._frames[self._idx])
         except Exception:
             pass
+
+        self._idx += 1
+
+        # When the random_flash sequence ends, rebuild with new random colours
+        # so it never repeats the same pattern twice.
+        if self._idx >= len(self._frames):
+            if self.effect == "random_flash":
+                self._frames = self._build_random_flash_frames()
+            self._idx = 0
+
         spd            = max(0.1, self.speed)
-        self._idx      = (self._idx + 1) % len(self._frames)
         interval       = max(11, int(33 / spd))
         self._after_id = self._root.after(interval, self._tick)
 
@@ -203,59 +290,49 @@ class ScreenSampler:
     def _process(raw, w, h):
         import numpy as np
 
-        # step 1: subsample every 6th pixel, drop alpha
         img  = np.frombuffer(raw, dtype=np.uint8).reshape((h, w, 4))
         s    = img[::6, ::6, :3].astype(np.float32)
         b_ch = s[:, :, 0].ravel()
         g_ch = s[:, :, 1].ravel()
         r_ch = s[:, :, 2].ravel()
 
-        # step 2: normalize every pixel to full brightness
-        # (100,15,15) and (255,38,38) become identical — same hue, same vote
         cmax = np.maximum(np.maximum(r_ch, g_ch), b_ch)
         cmax = np.where(cmax == 0, 1.0, cmax)
         r_n  = r_ch / cmax * 255.0
         g_n  = g_ch / cmax * 255.0
         b_n  = b_ch / cmax * 255.0
 
-        # step 3: filter grey pixels by chroma on normalized values
         cmin   = np.minimum(np.minimum(r_n, g_n), b_n)
-        chroma = 255.0 - cmin          # 0=grey, 255=fully saturated
+        chroma = 255.0 - cmin
         mask   = chroma > 30
         r_n, g_n, b_n = r_n[mask], g_n[mask], b_n[mask]
         chroma = chroma[mask]
 
         if r_n.size < 10:
-            return 255, 255, 255       # screen is all grey/white
+            return 255, 255, 255
 
-        # step 4: compute hue angle (0-360) for each pixel
         cmax2 = np.maximum(np.maximum(r_n, g_n), b_n)
         cmin2 = np.minimum(np.minimum(r_n, g_n), b_n)
         diff  = np.where(cmax2 - cmin2 == 0, 1.0, cmax2 - cmin2)
-
-        hue = np.where(
+        hue   = np.where(
             cmax2 == r_n, ((g_n - b_n) / diff) % 6,
             np.where(
                 cmax2 == g_n, (b_n - r_n) / diff + 2,
                               (r_n - g_n) / diff + 4
             )
-        ) * 60.0                       # 0-360 degrees
+        ) * 60.0
 
-        # step 5: chroma-weighted histogram — 36 bins of 10 degrees each
-        BINS    = 36
+        BINS = 36
         weights, _ = np.histogram(hue, bins=BINS, range=(0.0, 360.0),
                                   weights=chroma)
-        best_bin   = int(np.argmax(weights))
-        best_hue   = (best_bin + 0.5) * (360.0 / BINS)   # centre of winning bin
+        best_bin = int(np.argmax(weights))
+        best_hue = (best_bin + 0.5) * (360.0 / BINS)
 
-        # step 6: convert dominant hue to RGB at full saturation, peak=255
         h6 = best_hue / 60.0
         x  = int(255 * (1.0 - abs(h6 % 2 - 1)))
-        if   h6 < 1: tr, tg, tb = 255,   x,   0
-        elif h6 < 2: tr, tg, tb =   x, 255,   0
-        elif h6 < 3: tr, tg, tb =   0, 255,   x
-        elif h6 < 4: tr, tg, tb =   0,   x, 255
-        elif h6 < 5: tr, tg, tb =   x,   0, 255
-        else:        tr, tg, tb = 255,   0,   x
-
-        return tr, tg, tb
+        if   h6 < 1: return 255,   x,   0
+        elif h6 < 2: return   x, 255,   0
+        elif h6 < 3: return   0, 255,   x
+        elif h6 < 4: return   0,   x, 255
+        elif h6 < 5: return   x,   0, 255
+        else:        return 255,   0,   x
