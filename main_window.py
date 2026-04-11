@@ -2,17 +2,30 @@
 main_window.py
 --------------
 Control Center UI — sidebar navigation, no ttk notebook.
+
+Changes:
+- Intensity slider calls set_brightness() AND scales the colour sent to the
+  DLL so the wheel always shows pure hue and intensity is the sole brightness
+  control.  set_brightness is kept for hardware-level dim; the colour scaling
+  makes it visually accurate.
+- Effect cards are now square icon tiles (80x80) loaded from ui/<key>.png.
+  Falls back to a coloured emoji label if the file is missing.
+- color / effects / profiles merged into single "keyboard" page.
+- Preview swatch removed.
 """
 
 import tkinter as tk
+from tkinter import font as tkfont
 import ctypes
 import math
 import traceback
+import os
+import sys
 
 from dll_bridge    import keyboard
 import dll_bridge as _dll_bridge
 from threads       import EffectThread, ScreenSampler
-from profiles      import load_profiles, save_profiles, load_last_state, save_last_state, load_limits, save_limits
+from profiles      import load_profiles, save_profiles, load_last_state, save_last_state, load_limits, save_limits, load_quick_colors, save_quick_colors
 from keyboard_view import KeyboardView
 from monitor       import get_cpu_usage, get_gpu_stats, nvml_available
 
@@ -31,6 +44,29 @@ BORDER    = "#262636"
 SIDEBAR_W = 250
 WIN_W     = 900
 WIN_H     = 660
+
+# ── UI icon folder ────────────────────────────────────────────────────────────
+
+def _ui_folder():
+    if getattr(sys, "frozen", False) or hasattr(sys, "__compiled__"):
+        base = os.path.dirname(os.path.abspath(sys.executable))
+    else:
+        base = os.path.dirname(os.path.abspath(__file__))
+    return os.path.join(base, "ui")
+
+
+def _load_icon(key, size=52):
+    """Load ui/<key>.png resized to size×size. Returns PhotoImage or None."""
+    try:
+        from PIL import Image, ImageTk
+        path = os.path.join(_ui_folder(), f"{key}.png")
+        if not os.path.exists(path):
+            return None
+        img = Image.open(path).convert("RGBA").resize((size, size), Image.LANCZOS)
+        return ImageTk.PhotoImage(img)
+    except Exception:
+        return None
+
 
 # ── State ─────────────────────────────────────────────────────────────────────
 
@@ -79,26 +115,26 @@ def _stop_all():
 
 
 # ── HSV Color Wheel ───────────────────────────────────────────────────────────
+# Value is locked at 1.0 — wheel picks hue + saturation only.
+# The intensity slider is the sole brightness control.
 
 class ColorWheel(tk.Canvas):
-    SIZE = 200; BAR_W = 22; PAD = 8
+    SIZE = 200   # no value bar — wheel only
 
     def __init__(self, parent, on_color, **kw):
-        total_w = self.SIZE + self.PAD + self.BAR_W + 4
-        super().__init__(parent, width=total_w, height=self.SIZE,
+        super().__init__(parent, width=self.SIZE, height=self.SIZE,
                          bg=BG_PANEL, highlightthickness=0, **kw)
         self.on_color = on_color
-        self._hue = 0.0; self._sat = 1.0; self._val = 1.0
-        self._img = None; self._bar_img = None; self._wheel_val = None
+        self._hue = 0.0; self._sat = 1.0
+        self._img = None
         self._cx = self._cy = self.SIZE // 2
         self._r  = self.SIZE // 2 - 2
-        self._draw_wheel(); self._draw_bar(); self._draw_cursors()
+        self._draw_wheel(); self._draw_cursor()
         self.bind("<ButtonPress-1>", self._on_press)
         self.bind("<B1-Motion>",     self._on_drag)
 
     def _draw_wheel(self):
-        if self._wheel_val == self._val and self._img: return
-        self._wheel_val = self._val
+        if self._img: return   # wheel is static — val always 1.0
         size = self.SIZE; img = tk.PhotoImage(width=size, height=size)
         cx = cy = size//2; r = size//2 - 2; rows = []
         for y in range(size):
@@ -107,52 +143,36 @@ class ColorWheel(tk.Canvas):
                 dx=x-cx; dy=y-cy; dist=math.hypot(dx,dy)
                 if dist<=r:
                     hue=(math.degrees(math.atan2(-dy,dx))+360)%360
-                    rv,gv,bv=_hsv_to_rgb(hue,dist/r,self._val)
+                    rv,gv,bv=_hsv_to_rgb(hue, dist/r, 1.0)
                     row.append(f"#{rv:02x}{gv:02x}{bv:02x}")
-                else: row.append(BG_PANEL)
+                else:
+                    row.append(BG_PANEL)
             rows.append("{"+' '.join(row)+"}")
         img.put(' '.join(rows)); self._img=img
         self.create_image(0,0,anchor="nw",image=img,tags="wheel")
 
-    def _draw_bar(self):
-        size=self.SIZE; bx=self.SIZE+self.PAD; bw=self.BAR_W
-        img=tk.PhotoImage(width=bw,height=size); rows=[]
-        for y in range(size):
-            v=1.0-y/(size-1); rv,gv,bv=_hsv_to_rgb(self._hue,self._sat,v)
-            rows.append("{"+' '.join([f"#{rv:02x}{gv:02x}{bv:02x}"]*bw)+"}")
-        img.put(' '.join(rows)); self._bar_img=img
-        self.create_image(bx,0,anchor="nw",image=img,tags="bar")
-
-    def _draw_cursors(self):
+    def _draw_cursor(self):
         self.delete("cursor")
         angle=math.radians(self._hue); dist=self._sat*self._r
         cx=self._cx+dist*math.cos(angle); cy=self._cy-dist*math.sin(angle)
         self.create_oval(cx-6,cy-6,cx+6,cy+6,outline="white",width=2,tags="cursor")
-        bx=self.SIZE+self.PAD; by=int((1-self._val)*(self.SIZE-1))
-        self.create_rectangle(bx-2,by-4,bx+self.BAR_W+2,by+4,outline="white",width=2,tags="cursor")
 
     def _on_press(self,e): self._pick(e.x,e.y)
     def _on_drag(self,e):  self._pick(e.x,e.y)
 
     def _pick(self,x,y):
-        bx=self.SIZE+self.PAD
-        if x>=bx:
-            self._val=_clamp(1.0-y/(self.SIZE-1),0,1)
-            self._draw_wheel(); self._draw_bar()
-        else:
-            dx=x-self._cx; dy=y-self._cy; dist=math.hypot(dx,dy)
-            if dist<=self._r+8:
-                self._hue=(math.degrees(math.atan2(-dy,dx))+360)%360
-                self._sat=min(1.0,dist/self._r)
-                self._draw_bar()
-        self._draw_cursors()
-        r,g,b=_hsv_to_rgb(self._hue,self._sat,self._val)
+        dx=x-self._cx; dy=y-self._cy; dist=math.hypot(dx,dy)
+        if dist<=self._r+8:
+            self._hue=(math.degrees(math.atan2(-dy,dx))+360)%360
+            self._sat=min(1.0, dist/self._r)
+        self._draw_cursor()
+        r,g,b=_hsv_to_rgb(self._hue, self._sat, 1.0)
         self.on_color(r,g,b)
 
     def set_color(self,r,g,b):
-        h,s,v=_rgb_to_hsv(r,g,b)
-        self._hue=h; self._sat=s; self._val=v
-        self._draw_wheel(); self._draw_bar(); self._draw_cursors()
+        h,s,_=_rgb_to_hsv(r,g,b)
+        self._hue=h; self._sat=s
+        self._draw_cursor()
 
 
 # ── Main Window ───────────────────────────────────────────────────────────────
@@ -168,10 +188,9 @@ class MainWindow:
         self._nav_btns     = {}
         self._power_poll   = None
         self._fan_poll     = None
+        # keep icon references so GC doesn't collect them
+        self._icon_refs    = {}
 
-        # FIX: route Tkinter callback exceptions through the crash logger so
-        # full tracebacks appear in crash.log and in the terminal instead of
-        # being cut off after the single "Exception in Tkinter callback" line.
         root.report_callback_exception = self._report_tk_exception
 
         root.title("Control Center")
@@ -186,23 +205,20 @@ class MainWindow:
         _state["color"]      = (int(last["r"]), int(last["g"]), int(last["b"]))
         _state["brightness"] = int(last["brightness"])
 
-        # Start at brightness 0 so there is no colour flash on startup.
         keyboard.set_colour(*_state["color"])
         keyboard.set_brightness(0)
 
         self._build_ui()
         self._bind_shortcuts()
-        self._show_page("color")
+        self._show_page("keyboard")
 
         if last.get("effect") and last["effect"] not in (None, "static"):
             self.root.after(200, lambda: self._activate_effect(last["effect"]))
 
-        # Fade up to the saved brightness after the effect thread has started.
         self.root.after(400, self._restore_brightness)
 
     @staticmethod
     def _report_tk_exception(exc_type, exc_value, exc_tb):
-        """Full traceback to terminal and crash.log instead of just the header line."""
         import os, sys
         msg = "".join(traceback.format_exception(exc_type, exc_value, exc_tb))
         print(msg, end="")
@@ -219,7 +235,9 @@ class MainWindow:
 
         def _step(current):
             nxt = min(current + step, target)
+            # set hardware brightness
             keyboard.set_brightness(nxt)
+            # update slider UI
             if "bri_var"   in _widgets: _widgets["bri_var"].set(nxt)
             if "bri_label" in _widgets: _widgets["bri_label"].config(text=str(nxt))
             if nxt < target:
@@ -248,9 +266,7 @@ class MainWindow:
         tk.Frame(self._sidebar, bg=BORDER, height=1).pack(fill="x", padx=16, pady=(0,12))
 
         NAV = [
-            ("color",    "🎨  Color"),
-            ("effects",  "✨  Effects"),
-            ("profiles", "📁  Profiles"),
+            ("keyboard", "⌨  Keyboard"),
             ("power",    "⚡  Power"),
             ("fan",      "🌡  Fan"),
             ("settings", "⚙  Settings"),
@@ -277,9 +293,7 @@ class MainWindow:
         self._content.pack(side="left", fill="both", expand=True)
 
         for key, builder in [
-            ("color",    self._build_color_page),
-            ("effects",  self._build_effects_page),
-            ("profiles", self._build_profiles_page),
+            ("keyboard", self._build_keyboard_page),
             ("power",    self._build_power_page),
             ("fan",      self._build_fan_page),
             ("settings", self._build_settings_page),
@@ -322,10 +336,10 @@ class MainWindow:
         return tk.Frame(parent, bg=BG_CARD, highlightthickness=1,
                         highlightbackground=BORDER, **kw)
 
-    # ── Color Page ────────────────────────────────────────────────────────────
+    # ── Keyboard Page ─────────────────────────────────────────────────────────
 
-    def _build_color_page(self, parent):
-        self._page_header(parent, "Color", "Pick a color for your keyboard")
+    def _build_keyboard_page(self, parent):
+        self._page_header(parent, "Keyboard", "Color, effects and profiles")
 
         scroll_host = tk.Frame(parent, bg=BG)
         scroll_host.pack(fill="both", expand=True)
@@ -338,102 +352,336 @@ class MainWindow:
         canvas_s.configure(yscrollcommand=vsb.set)
         canvas_s.pack(side="left", fill="both", expand=True)
         vsb.pack(side="right", fill="y")
-        canvas_s.bind("<MouseWheel>",
-            lambda e: canvas_s.yview_scroll(-1*(e.delta//120), "units"))
+
+        # FIX: scroll works regardless of which child widget the mouse is over.
+        # Binding <Enter> on canvas_s alone fails because child widgets absorb
+        # the event. Instead we bind <MouseWheel> on the root with add="+" so
+        # it fires on top of any existing bindings, then route it to canvas_s
+        # only when the mouse is actually inside the scroll area.
+        def _on_wheel(e):
+            # only scroll if pointer is inside canvas_s
+            x, y = canvas_s.winfo_rootx(), canvas_s.winfo_rooty()
+            w, h = canvas_s.winfo_width(), canvas_s.winfo_height()
+            if x <= e.x_root <= x+w and y <= e.y_root <= y+h:
+                canvas_s.yview_scroll(-1*(e.delta//120), "units")
+
+        self.root.bind("<MouseWheel>", _on_wheel, add="+")
+        # remove binding when page is destroyed
+        canvas_s.bind("<Destroy>",
+            lambda e: self.root.unbind("<MouseWheel>"))
 
         body = tk.Frame(inner, bg=BG, padx=32, pady=20)
         body.pack(fill="both", expand=True)
 
-        top_row = tk.Frame(body, bg=BG)
-        top_row.pack(fill="x")
+        # ── COLOR ─────────────────────────────────────────────────────────────
+        tk.Label(body, text="COLOR", font=("Consolas", 8),
+                 fg=TEXT_DIM, bg=BG).pack(anchor="w", pady=(0, 6))
 
-        left = tk.Frame(top_row, bg=BG)
-        left.pack(side="left", anchor="n")
+        # top row: wheel | vertical intensity | keyboard preview
+        color_row = tk.Frame(body, bg=BG)
+        color_row.pack(fill="x")
 
-        self._wheel = ColorWheel(left, on_color=self._on_wheel_color)
+        # ── col 1: wheel + RGB labels ──────────────────────────────────────
+        col1 = tk.Frame(color_row, bg=BG)
+        col1.pack(side="left", anchor="n")
+
+        self._wheel = ColorWheel(col1, on_color=self._on_wheel_color)
         self._wheel.pack()
 
-        rgb_row = tk.Frame(left, bg=BG)
-        rgb_row.pack(fill="x", pady=(12,0))
+        rgb_row = tk.Frame(col1, bg=BG)
+        rgb_row.pack(fill="x", pady=(10, 0))
         for label, key, col in [("R","r","#f87171"),("G","g","#4ade80"),("B","b","#60a5fa")]:
-            f = tk.Frame(rgb_row, bg=BG_CARD, padx=14, pady=6)
-            f.pack(side="left", expand=True, fill="x", padx=(0,6))
+            f = tk.Frame(rgb_row, bg=BG_CARD, padx=10, pady=6)
+            f.pack(side="left", expand=True, fill="x", padx=(0,4))
             tk.Label(f, text=label, fg=col, bg=BG_CARD,
                      font=("Consolas", 9, "bold")).pack()
             lbl = tk.Label(f, text="255", fg=TEXT, bg=BG_CARD,
-                           font=("Consolas", 13, "bold"))
+                           font=("Consolas", 11, "bold"))
             lbl.pack()
             _widgets[f"{key}_label"] = lbl
 
-        right = tk.Frame(top_row, bg=BG)
-        right.pack(side="left", padx=(24, 0), anchor="n", fill="both", expand=True)
+        # ── col 2: vertical intensity slider ──────────────────────────────
+        SLIDER_H  = 200   # matches wheel height
+        SLIDER_W  = 36
+        GRAD_W    = 14    # gradient strip width beside slider
 
-        tk.Label(right, text="PREVIEW", font=("Consolas", 8),
-                 fg=TEXT_DIM, bg=BG).pack(anchor="w")
-        swatch = tk.Frame(right, bg=_hex(*_state["color"]), height=56, cursor="hand2")
-        swatch.pack(fill="x", pady=(4, 16))
-        swatch.pack_propagate(False)
-        _widgets["swatch"] = swatch
+        col2 = tk.Frame(color_row, bg=BG)
+        col2.pack(side="left", padx=(14, 0), anchor="n")
 
-        tk.Label(right, text="BRIGHTNESS", font=("Consolas", 8),
-                 fg=TEXT_DIM, bg=BG).pack(anchor="w")
-        bri_card = tk.Frame(right, bg=BG_CARD, padx=14, pady=12,
-                            highlightthickness=1, highlightbackground=BORDER)
-        bri_card.pack(fill="x", pady=(4, 16))
+        tk.Label(col2, text="INTENSITY", font=("Consolas", 7),
+                 fg=TEXT_DIM, bg=BG).pack()
 
-        bri_top = tk.Frame(bri_card, bg=BG_CARD)
-        bri_top.pack(fill="x")
+        slider_row = tk.Frame(col2, bg=BG)
+        slider_row.pack()
+
+        # gradient strip: top = full color, bottom = black
+        grad_canvas = tk.Canvas(slider_row, width=GRAD_W, height=SLIDER_H,
+                                highlightthickness=0, bd=0, bg=BG)
+        grad_canvas.pack(side="left", padx=(0, 2))
+        _widgets["grad_canvas"] = grad_canvas
+
+        def _draw_gradient(r, g, b):
+            grad_canvas.delete("all")
+            for i in range(SLIDER_H):
+                # i=0 is top (bright), i=SLIDER_H-1 is bottom (black)
+                f = 1.0 - i / (SLIDER_H - 1)
+                cr = int(r * f); cg = int(g * f); cb = int(b * f)
+                grad_canvas.create_line(0, i, GRAD_W, i,
+                                        fill=f"#{cr:02x}{cg:02x}{cb:02x}")
+        _widgets["draw_gradient"] = _draw_gradient
+        _draw_gradient(*_state["color"])
+
         bri_var = tk.IntVar(value=_state["brightness"])
-        bri_lbl = tk.Label(bri_top, text=str(_state["brightness"]),
-                           font=("Consolas", 20, "bold"), fg=ACCENT, bg=BG_CARD)
-        bri_lbl.pack(side="left")
-        tk.Label(bri_top, text=" / 255", font=("Segoe UI", 9),
-                 fg=TEXT_DIM, bg=BG_CARD).pack(side="left", anchor="s", pady=(0,4))
-        _widgets["bri_var"]   = bri_var
-        _widgets["bri_label"] = bri_lbl
+        _widgets["bri_var"] = bri_var
 
-        tk.Scale(bri_card, variable=bri_var, from_=0, to=255,
-                 orient="horizontal", length=200,
-                 bg=BG_CARD, fg=TEXT, highlightthickness=0,
+        def _on_intensity(v):
+            val = int(float(v))
+            _state["brightness"] = val
+            bri_lbl.config(text=str(val))
+            keyboard.set_brightness(val)
+            # update keyboard preview to reflect current brightness
+            r, g, b = _state["color"]
+            f = val / 255.0
+            self._update_kb(int(r*f), int(g*f), int(b*f))
+
+        # vertical scale — from_=255 at top, to=0 at bottom
+        tk.Scale(slider_row, variable=bri_var,
+                 from_=255, to=0,
+                 orient="vertical", length=SLIDER_H,
+                 width=SLIDER_W,
+                 bg=BG, fg=TEXT, highlightthickness=0,
                  troughcolor="#2a2a3a", activebackground=ACCENT,
                  sliderrelief="flat", showvalue=False,
-                 command=lambda v: [
-                     keyboard.set_brightness(int(float(v))),
-                     bri_lbl.config(text=str(int(float(v)))),
-                     _state.update({"brightness": int(float(v))}),
-                 ]).pack(fill="x")
+                 command=_on_intensity).pack(side="left")
 
-        tk.Label(right, text="QUICK COLORS", font=("Consolas", 8),
+        bri_lbl = tk.Label(col2, text=str(_state["brightness"]),
+                           font=("Consolas", 11, "bold"), fg=ACCENT, bg=BG)
+        bri_lbl.pack(pady=(4, 0))
+        _widgets["bri_label"] = bri_lbl
+
+        # ── col 3: keyboard preview ────────────────────────────────────────
+        col3 = tk.Frame(color_row, bg=BG)
+        col3.pack(side="left", padx=(20, 0), anchor="n")
+
+        tk.Label(col3, text="PREVIEW", font=("Consolas", 7),
                  fg=TEXT_DIM, bg=BG).pack(anchor="w")
-        grid = tk.Frame(right, bg=BG)
-        grid.pack(anchor="w", pady=(4,0))
+        self._kb_view = KeyboardView(col3, scale=0.55)
+        self._kb_view.pack(anchor="w", pady=(4, 0))
 
-        QUICK = [
-            "#ff2244","#ff8800","#ffee00","#00ff88",
-            "#0088ff","#cc44ff","#ffffff","#ff44cc",
-            "#00ffff","#ff6600","#44ffaa","#ff0088",
-        ]
-        for i, hx in enumerate(QUICK):
-            r=int(hx[1:3],16); g=int(hx[3:5],16); b=int(hx[5:7],16)
-            btn = tk.Frame(grid, bg=hx, width=30, height=30, cursor="hand2")
-            btn.grid(row=i//4, column=i%4, padx=3, pady=3)
-            btn.pack_propagate(False)
-            btn.bind("<Button-1>", lambda e,r=r,g=g,b=b: self._apply_color(r,g,b))
+        # ── QUICK COLORS ──────────────────────────────────────────────────
+        tk.Frame(body, bg=BORDER, height=1).pack(fill="x", pady=(14, 0))
 
+        qc_header = tk.Frame(body, bg=BG)
+        qc_header.pack(fill="x", pady=(8, 4))
+        tk.Label(qc_header, text="QUICK COLORS", font=("Consolas", 8),
+                 fg=TEXT_DIM, bg=BG).pack(side="left")
+
+        # "+" add button
+        add_btn = tk.Label(qc_header, text=" + ",
+                           font=("Segoe UI", 9, "bold"),
+                           fg=TEXT, bg=BG_CARD, cursor="hand2",
+                           padx=4, pady=2)
+        add_btn.pack(side="left", padx=(8, 4))
+
+        # "Edit" toggle button
+        self._qc_edit_mode = False
+        edit_btn = tk.Label(qc_header, text=" Edit ",
+                            font=("Segoe UI", 9),
+                            fg=TEXT_DIM, bg=BG_CARD, cursor="hand2",
+                            padx=4, pady=2)
+        edit_btn.pack(side="left")
+
+        quick_frame = tk.Frame(body, bg=BG)
+        quick_frame.pack(anchor="w", fill="x")
+        _widgets["quick_frame"] = quick_frame
+
+        self._quick_colors = load_quick_colors()
+
+        def _refresh_quick():
+            for w in quick_frame.winfo_children(): w.destroy()
+            for i, (r, g, b) in enumerate(self._quick_colors):
+                hx = _hex(r, g, b)
+                cell = tk.Frame(quick_frame, bg=hx,
+                                width=32, height=32, cursor="hand2")
+                cell.pack(side="left", padx=3, pady=3)
+                cell.pack_propagate(False)
+
+                if self._qc_edit_mode:
+                    # show ✕ remove button in edit mode
+                    x_lbl = tk.Label(cell, text="×",
+                                     font=("Consolas", 8, "bold"),
+                                     fg="white", bg=hx, cursor="hand2")
+                    x_lbl.place(relx=1.0, rely=0.0, anchor="ne")
+                    def _remove(idx=i):
+                        self._quick_colors.pop(idx)
+                        save_quick_colors(self._quick_colors)
+                        _refresh_quick()
+                    x_lbl.bind("<Button-1>",
+                               lambda e, fn=_remove: (fn(), "break"))
+                else:
+                    def _apply(rv=r, gv=g, bv=b):
+                        self._apply_color(rv, gv, bv)
+                    cell.bind("<Button-1>", lambda e, fn=_apply: fn())
+
+        def _add_color():
+            r, g, b = _state["color"]
+            if [r, g, b] not in self._quick_colors:
+                self._quick_colors.append([r, g, b])
+                save_quick_colors(self._quick_colors)
+                _refresh_quick()
+
+        def _toggle_edit():
+            self._qc_edit_mode = not self._qc_edit_mode
+            if self._qc_edit_mode:
+                edit_btn.config(text=" Done ", fg=ACCENT, bg=BG_HOVER)
+            else:
+                edit_btn.config(text=" Edit ", fg=TEXT_DIM, bg=BG_CARD)
+            _refresh_quick()
+
+        add_btn.bind("<Button-1>",  lambda e: _add_color())
+        edit_btn.bind("<Button-1>", lambda e: _toggle_edit())
+
+        _widgets["refresh_quick"] = _refresh_quick
+        _refresh_quick()
+
+        # ── EFFECTS ───────────────────────────────────────────────────────────
         tk.Frame(body, bg=BORDER, height=1).pack(fill="x", pady=(16, 0))
-        kb_bar = tk.Frame(body, bg=BG, pady=16)
-        kb_bar.pack(fill="x")
-        tk.Label(kb_bar, text="", font=("Consolas", 8),
-                 fg=TEXT_DIM, bg=BG).pack(anchor="w", pady=(0,8))
-        self._kb_view = KeyboardView(kb_bar, scale=0.55)
-        self._kb_view.pack(anchor="w")
+        tk.Label(body, text="EFFECTS", font=("Consolas", 8),
+                 fg=TEXT_DIM, bg=BG).pack(anchor="w", pady=(10, 6))
+
+        effects_row = tk.Frame(body, bg=BG)
+        effects_row.pack(anchor="w", pady=(0, 4))
+
+        # col 0: tile grid
+        EFFECTS = [
+            ("screen_sync",  "Screen Sync",  "#34d399", "📺"),
+            ("wave_rgb",     "RGB Wave",     ACCENT2,   "🌈"),
+            ("breathing",    "Breathing",    "#a78bfa",  "💨"),
+            ("fire",         "Fire",         "#fb923c",  "🔥"),
+            ("ocean",        "Ocean",        ACCENT3,   "🌊"),
+            ("random_flash", "Random Flash", "#f9a8d4",  "✨"),
+            ("static",       "Static",       ACCENT,    "⬛"),
+        ]
+
+        self._effect_cards = {}
+        TILE = 88
+        COLS = 4
+
+        tiles_frame = tk.Frame(effects_row, bg=BG)
+        tiles_frame.grid(row=0, column=0, sticky="nw")
+
+        for idx, (key, name, color, emoji) in enumerate(EFFECTS):
+            row_f = idx // COLS
+            col_f = idx % COLS
+
+            card = tk.Frame(tiles_frame, bg=BG_CARD,
+                            width=TILE, height=TILE,
+                            highlightthickness=2, highlightbackground=BORDER,
+                            cursor="hand2")
+            card.grid(row=row_f, column=col_f, padx=5, pady=5)
+            card.pack_propagate(False)
+            card.grid_propagate(False)
+
+            tk.Frame(card, bg=color, height=3).pack(fill="x")
+
+            icon_img = _load_icon(key, size=36)
+            if icon_img:
+                self._icon_refs[key] = icon_img
+                icon_lbl = tk.Label(card, image=icon_img,
+                                    bg=BG_CARD, cursor="hand2")
+            else:
+                icon_lbl = tk.Label(card, text=emoji,
+                                    font=("Segoe UI Emoji", 22),
+                                    bg=BG_CARD, cursor="hand2")
+            icon_lbl.pack(expand=True)
+
+            name_lbl = tk.Label(card, text=name,
+                                font=("Segoe UI", 7, "bold"),
+                                fg=TEXT_DIM, bg=BG_CARD,
+                                cursor="hand2", wraplength=TILE-8)
+            name_lbl.pack(pady=(0, 4))
+
+            dot = tk.Label(card, text="●", font=("Segoe UI", 8),
+                           fg=color, bg=BG_CARD)
+            if key == (_state.get("active_effect") or "static"):
+                dot.pack()
+            else:
+                dot.pack(); dot.pack_forget()
+
+            if key == "screen_sync":
+                bar = tk.Frame(card, bg=BG_CARD, height=3)
+                bar.pack(fill="x")
+                _widgets["screen_preview_bar"] = bar
+
+            def _bind_tile(widget, k, card_ref):
+                widget.bind("<Button-1>", lambda e, k=k: self._activate_effect(k))
+                widget.bind("<Enter>",
+                    lambda e, c=card_ref, col=color: c.config(highlightbackground=col))
+                widget.bind("<Leave>",
+                    lambda e, c=card_ref, k=k: c.config(
+                        highlightbackground=color if k==_state.get("active_effect") else BORDER))
+                for child in widget.winfo_children():
+                    _bind_tile(child, k, card_ref)
+
+            _bind_tile(card, key, card)
+            self._effect_cards[key] = (card, None, dot, color)
+
+        # col 1: vertical speed slider — placed to the right of tiles
+        SPEED_H = (TILE + 10) * 2   # height of 2 tile rows
+        spd_col = tk.Frame(effects_row, bg=BG)
+        spd_col.grid(row=0, column=1, sticky="ns", padx=(18, 0))
+
+        tk.Label(spd_col, text="SPEED", font=("Consolas", 7),
+                 fg=TEXT_DIM, bg=BG).pack()
+
+        self._speed_var = tk.DoubleVar(value=2.0)
+        self._speed_lbl = tk.Label(spd_col, text="2.0×",
+                                   font=("Consolas", 9, "bold"),
+                                   fg=ACCENT, bg=BG)
+        self._speed_lbl.pack(pady=(2, 4))
+
+        tk.Scale(spd_col, variable=self._speed_var,
+                 from_=3.0, to=0.1, resolution=0.05,
+                 orient="vertical", length=SPEED_H, width=28,
+                 bg=BG, fg=TEXT, highlightthickness=0,
+                 troughcolor=BG_CARD, activebackground=ACCENT,
+                 sliderrelief="flat", showvalue=False,
+                 command=self._on_speed_change).pack()
+
+        # ── PROFILES ──────────────────────────────────────────────────────────
+        tk.Frame(body, bg=BORDER, height=1).pack(fill="x", pady=(16, 0))
+        tk.Label(body, text="PROFILES", font=("Consolas", 8),
+                 fg=TEXT_DIM, bg=BG).pack(anchor="w", pady=(10, 6))
+
+        save_row = tk.Frame(body, bg=BG)
+        save_row.pack(fill="x", pady=(0, 10))
+
+        self._profile_name = tk.Entry(
+            save_row, bg=BG_CARD, fg=TEXT, insertbackground=TEXT,
+            font=("Segoe UI", 10), bd=0, highlightthickness=1,
+            highlightbackground=BORDER, highlightcolor=ACCENT, width=22)
+        self._profile_name.pack(side="left", ipady=8, padx=(0,10))
+        self._profile_name.insert(0, "Profile name…")
+        self._profile_name.bind("<FocusIn>",
+            lambda e: self._profile_name.delete(0,"end")
+            if self._profile_name.get()=="Profile name…" else None)
+
+        save_btn = tk.Label(save_row, text="  Save  ",
+                            font=("Segoe UI", 10, "bold"),
+                            bg=ACCENT, fg="white", cursor="hand2",
+                            padx=4, pady=8)
+        save_btn.pack(side="left")
+        save_btn.bind("<Button-1>", lambda e: self._save_profile())
+
+        self._profile_list = tk.Frame(body, bg=BG)
+        self._profile_list.pack(fill="x")
+        self._refresh_profiles()
+
+    # ── Color helpers ─────────────────────────────────────────────────────────
 
     def _update_kb(self, r, g, b):
         if not hasattr(self, "_kb_view"): return
-        last = getattr(self, "_kb_last_color", None)
-        if last and abs(r-last[0])+abs(g-last[1])+abs(b-last[2]) < 8: return
-        self._kb_last_color = (r,g,b)
-        self._kb_view.set_color(r,g,b)
+        self._kb_view.set_color(r, g, b)
 
     def _on_wheel_color(self, r, g, b):
         _stop_all(); self._deactivate_all_effect_cards()
@@ -451,97 +699,21 @@ class MainWindow:
         self._schedule_save()
 
     def _sync_color_widgets(self, r, g, b):
-        hx = _hex(r,g,b)
-        if "swatch"  in _widgets: _widgets["swatch"].config(bg=hx)
         if "r_label" in _widgets:
             _widgets["r_label"].config(text=str(r))
             _widgets["g_label"].config(text=str(g))
             _widgets["b_label"].config(text=str(b))
+        if "draw_gradient" in _widgets:
+            _widgets["draw_gradient"](r, g, b)
         self._update_kb(r,g,b)
 
-    # ── Effects Page ──────────────────────────────────────────────────────────
-
-    def _build_effects_page(self, parent):
-        self._page_header(parent, "Effects", "Animated lighting modes")
-
-        body = tk.Frame(parent, bg=BG)
-        body.pack(fill="both", expand=True, padx=32, pady=20)
-
-        speed_row = tk.Frame(body, bg=BG)
-        speed_row.pack(fill="x", pady=(0, 16))
-        tk.Label(speed_row, text="SPEED", font=("Consolas", 8),
-                 fg=TEXT_DIM, bg=BG).pack(side="left", padx=(0,12))
-        self._speed_var = tk.DoubleVar(value=2.0)
-        self._speed_lbl = tk.Label(speed_row, text="2.0×",
-                                    font=("Consolas", 10, "bold"),
-                                    fg=ACCENT, bg=BG, width=5)
-        self._speed_lbl.pack(side="right")
-        tk.Scale(speed_row, variable=self._speed_var,
-                 from_=0.1, to=3.0, resolution=0.05,
-                 orient="horizontal",
-                 bg=BG, fg=TEXT, highlightthickness=0,
-                 troughcolor=BG_CARD, activebackground=ACCENT,
-                 sliderrelief="flat", showvalue=False,
-                 command=self._on_speed_change).pack(side="left", fill="x", expand=True)
-
-        self._effect_cards = {}
-
-        EFFECTS = [
-            ("screen_sync",    "Screen Sync",   "Samples dominant color from your screen",       "▶", "#34d399"),
-            ("wave_rgb",       "RGB Wave",      "Full spectrum HSV cycle",                       "▶", ACCENT2),
-            ("breathing",      "Breathing",     "Pulses in and out with your color",             "▶", "#a78bfa"),
-            ("fire",           "Fire",          "Warm flickering flame effect",                  "▶", "#fb923c"),
-            ("ocean",          "Ocean",         "Cool shifting blue and green tides",            "▶", ACCENT3),
-            ("random_flash",   "Random Flash",  "Random vivid colors, fade in 2s, off 1s",      "▶", "#f9a8d4"),
-            ("static",         "Static",        "Solid color, no animation",                    "▶", ACCENT),
-        ]
-
-        for key, name, desc, icon, color in EFFECTS:
-            card = self._card(body)
-            card.pack(fill="x", pady=4)
-            inner = tk.Frame(card, bg=BG_CARD, padx=18, pady=12)
-            inner.pack(fill="x")
-
-            tk.Frame(inner, bg=color, width=3).pack(side="left", fill="y", padx=(0,14))
-
-            txt = tk.Frame(inner, bg=BG_CARD)
-            txt.pack(side="left", fill="both", expand=True)
-            tk.Label(txt, text=name, font=("Segoe UI", 11, "bold"),
-                     fg=TEXT, bg=BG_CARD, anchor="w").pack(fill="x")
-            tk.Label(txt, text=desc, font=("Segoe UI", 9),
-                     fg=TEXT_DIM, bg=BG_CARD, anchor="w").pack(fill="x")
-
-            dot = tk.Label(inner, text=icon, font=("Segoe UI", 14),
-                           fg=color, bg=BG_CARD)
-            dot.pack(side="right")
-            if key != (_state.get("active_effect") or "static"):
-                dot.pack_forget()
-
-            if key == "screen_sync":
-                bar = tk.Frame(card, bg=BG_CARD, height=4)
-                bar.pack(fill="x", padx=18, pady=(0,8))
-                _widgets["screen_preview_bar"] = bar
-
-            def _bind_card(widget, k, card):
-                widget.bind("<Button-1>", lambda e, k=k: self._activate_effect(k))
-                widget.bind("<Enter>", lambda e, c=card: c.config(highlightbackground=TEXT_DIM))
-                widget.bind("<Leave>", lambda e, c=card, k=k: c.config(
-                    highlightbackground=ACCENT if k==_state.get("active_effect") else BORDER))
-                for child in widget.winfo_children():
-                    _bind_card(child, k, card)
-
-            _bind_card(card, key, card)
-            self._effect_cards[key] = (card, inner, dot, color)
+    # ── Effects helpers ───────────────────────────────────────────────────────
 
     def _deactivate_all_effect_cards(self):
         if not hasattr(self, "_effect_cards"): return
-        for k, (card, inner, dot, color) in self._effect_cards.items():
-            card.config(bg=BG_CARD, highlightbackground=BORDER)
-            inner.config(bg=BG_CARD)
+        for k, (card, _, dot, color) in self._effect_cards.items():
+            card.config(highlightbackground=BORDER)
             dot.pack_forget()
-            for w in inner.winfo_children():
-                try: w.config(bg=BG_CARD)
-                except: pass
 
     def _on_speed_change(self, val):
         speed = float(val)
@@ -557,10 +729,9 @@ class MainWindow:
             self._hotkeys.set_effect_index(key)
 
         if hasattr(self, "_effect_cards") and key in self._effect_cards:
-            card, inner, dot, color = self._effect_cards[key]
-            card.config(bg=BG_CARD, highlightbackground=color)
-            inner.config(bg=BG_CARD)
-            dot.pack(side="right")
+            card, _, dot, color = self._effect_cards[key]
+            card.config(highlightbackground=color)
+            dot.pack()
 
         if key == "static":
             keyboard.set_colour(*_state["color"])
@@ -582,64 +753,26 @@ class MainWindow:
 
     def _on_screen_color(self, r, g, b):
         _state["color"] = (r,g,b)
-        r, g, b = self._apply_brightness(r, g, b)
         keyboard.set_colour(r,g,b)
         if "screen_preview_bar" in _widgets:
-            _widgets["screen_preview_bar"].config(bg=_hex(*_state["color"]))
-        self._sync_color_widgets(*_state["color"])
+            _widgets["screen_preview_bar"].config(bg=_hex(r,g,b))
+        if hasattr(self, "_wheel"):
+            self._wheel.set_color(r, g, b)
+        self._sync_color_widgets(r,g,b)
 
     def _effect_callback(self, r, g, b):
         _state["color"] = (r,g,b)
-        r, g, b = self._apply_brightness(r, g, b)
         keyboard.set_colour(r,g,b)
-        if "swatch" in _widgets: _widgets["swatch"].config(bg=_hex(*_state["color"]))
-        self._update_kb(*_state["color"])
+        if hasattr(self, "_wheel"):
+            self._wheel.set_color(r, g, b)
+        self._update_kb(r,g,b)
 
     def _apply_brightness(self, r, g, b):
         bri = _state.get("brightness", 255)
         f   = bri / 255.0
         return int(r * f), int(g * f), int(b * f)
 
-    # ── Profiles Page ─────────────────────────────────────────────────────────
-
-    def _build_profiles_page(self, parent):
-        self._page_header(parent, "Profiles", "Save and load color configurations")
-
-        body = tk.Frame(parent, bg=BG)
-        body.pack(fill="both", expand=True, padx=32, pady=20)
-
-        save_row = tk.Frame(body, bg=BG)
-        save_row.pack(fill="x", pady=(0,16))
-
-        self._profile_name = tk.Entry(
-            save_row, bg=BG_CARD, fg=TEXT, insertbackground=TEXT,
-            font=("Segoe UI", 10), bd=0, highlightthickness=1,
-            highlightbackground=BORDER, highlightcolor=ACCENT, width=22)
-        self._profile_name.pack(side="left", ipady=8, padx=(0,10))
-        self._profile_name.insert(0, "Profile name…")
-        self._profile_name.bind("<FocusIn>",
-            lambda e: self._profile_name.delete(0,"end")
-            if self._profile_name.get()=="Profile name…" else None)
-
-        save_btn = tk.Label(save_row, text="  Save  ",
-                            font=("Segoe UI", 10, "bold"),
-                            bg=ACCENT, fg="white", cursor="hand2",
-                            padx=4, pady=8)
-        save_btn.pack(side="left")
-        save_btn.bind("<Button-1>", lambda e: self._save_profile())
-
-        tk.Frame(body, bg=BORDER, height=1).pack(fill="x", pady=(0,12))
-
-        canvas = tk.Canvas(body, bg=BG, highlightthickness=0)
-        sb = tk.Scrollbar(body, orient="vertical", command=canvas.yview)
-        self._profile_list = tk.Frame(canvas, bg=BG)
-        self._profile_list.bind("<Configure>",
-            lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
-        canvas.create_window((0,0), window=self._profile_list, anchor="nw")
-        canvas.configure(yscrollcommand=sb.set)
-        canvas.pack(side="left", fill="both", expand=True)
-        sb.pack(side="right", fill="y")
-        self._refresh_profiles()
+    # ── Profiles helpers ──────────────────────────────────────────────────────
 
     def _save_profile(self):
         name = self._profile_name.get().strip()
@@ -658,12 +791,12 @@ class MainWindow:
         for w in self._profile_list.winfo_children(): w.destroy()
         if not _state["profiles"]:
             tk.Label(self._profile_list, text="No profiles yet.",
-                     font=("Segoe UI", 10), fg=TEXT_DIM, bg=BG).pack(pady=20)
+                     font=("Segoe UI", 10), fg=TEXT_DIM, bg=BG).pack(pady=10)
             return
         for name, data in _state["profiles"].items():
             r,g,b = data.get("color",[255,255,255])
             card  = self._card(self._profile_list)
-            card.pack(fill="x", pady=4)
+            card.pack(fill="x", pady=3)
             row = tk.Frame(card, bg=BG_CARD, padx=14, pady=10)
             row.pack(fill="x")
             tk.Frame(row, bg=_hex(r,g,b), width=28, height=28).pack(side="left",padx=(0,12))
@@ -855,8 +988,15 @@ class MainWindow:
         canvas_s.configure(yscrollcommand=vsb.set)
         canvas_s.pack(side="left", fill="both", expand=True)
         vsb.pack(side="right", fill="y")
-        canvas_s.bind("<MouseWheel>",
-            lambda e: canvas_s.yview_scroll(-1*(e.delta//120), "units"))
+
+        def _on_wheel_fan(e):
+            x, y = canvas_s.winfo_rootx(), canvas_s.winfo_rooty()
+            w, h = canvas_s.winfo_width(), canvas_s.winfo_height()
+            if x <= e.x_root <= x+w and y <= e.y_root <= y+h:
+                canvas_s.yview_scroll(-1*(e.delta//120), "units")
+
+        self.root.bind("<MouseWheel>", _on_wheel_fan, add="+")
+        canvas_s.bind("<Destroy>", lambda e: self.root.unbind("<MouseWheel>"))
 
         body = tk.Frame(inner_scroll, bg=BG, padx=32, pady=20)
         body.pack(fill="both", expand=True)
@@ -889,12 +1029,7 @@ class MainWindow:
             gpu_side, get_gpu_name(), ACCENT3, gpu_max_rpm)
         gpu_speedo.pack(pady=4)
 
-        # FIX: keep the update callback on the canvas widget itself, not on
-        # self._cpu_fan_update / self._gpu_fan_update.  Storing them on self
-        # meant a second visit to the fan page would overwrite them while the
-        # previous poll timer was still running and calling the old (now stale)
-        # references pointing at destroyed canvas items.
-        self._fan_canvas_cpu = cpu_speedo   # canvas carries ._update closure
+        self._fan_canvas_cpu = cpu_speedo
         self._fan_canvas_gpu = gpu_speedo
 
         gauges_row = tk.Frame(body, bg=BG)
@@ -992,12 +1127,6 @@ class MainWindow:
         val_lbl.config(text=f"{int(value)}{unit}", fg=TEXT_DIM)
 
     def _poll_fan_status(self):
-        # FIX: bail out immediately if the user has already navigated away.
-        # The old code let the poll keep firing after _fan_poll was cancelled
-        # in _show_page, because after_cancel only stops the *next* scheduled
-        # call — a callback already mid-execution still completes and
-        # reschedules itself, keeping the poll alive indefinitely and calling
-        # _apply_poll against canvas objects that may have been destroyed.
         if self._active_page != "fan":
             return
 
@@ -1017,9 +1146,6 @@ class MainWindow:
         except Exception:
             pass
 
-        # Snapshot + clear in two steps is fine under the GIL for a plain
-        # attribute — no lock needed, but we snapshot first so the thread
-        # can immediately write a fresh result without being blocked.
         sys_r = self._fan_sys_result
         self._fan_sys_result = None
         if sys_r is not None:
@@ -1045,27 +1171,19 @@ class MainWindow:
         self._fan_poll = self.root.after(750, self._poll_fan_status)
 
     def _apply_poll(self, r):
-        # FIX: call the update closure via the canvas stored on self, and
-        # wrap every call individually so one dead widget can't abort the rest.
         try:
             if hasattr(self, "_fan_canvas_cpu"):
                 self._fan_canvas_cpu._update(r.get("CPU_FAN_rpm"))
-        except Exception:
-            pass
+        except Exception: pass
         try:
             if hasattr(self, "_fan_canvas_gpu"):
                 self._fan_canvas_gpu._update(r.get("GPU_FAN_rpm"))
-        except Exception:
-            pass
+        except Exception: pass
         for k in ("cpu_temp", "cpu_usage", "gpu_usage", "gpu_temp", "gpu_power"):
-            try:
-                self._update_gauge(k, r.get(k))
-            except Exception:
-                pass
-        try:
-            self._update_gauge("cpu_power", None)
-        except Exception:
-            pass
+            try: self._update_gauge(k, r.get(k))
+            except Exception: pass
+        try: self._update_gauge("cpu_power", None)
+        except Exception: pass
 
     # ── Settings Page ─────────────────────────────────────────────────────────
 

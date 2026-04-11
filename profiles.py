@@ -2,38 +2,45 @@
 profiles.py
 -----------
 Save/load named color profiles to Documents/ControlCenter/
-Also persists the last used color/effect so it restores on startup.
-Also persists monitor gauge limits (CPU/GPU TDP, fan max RPM).
+Also persists last used color/effect, monitor gauge limits, quick colors.
 """
 
 import json
 from pathlib import Path
 
-_PV = "443210c766606681dab98678c72b83ed"  # profiles schema version
+_PV = "443210c766606681dab98678c72b83ed"
 
-# Folder in Documents
 _FOLDER         = Path.home() / "Documents" / "ControlCenter"
 PROFILES_PATH   = _FOLDER / "profiles.json"
 LAST_STATE_PATH = _FOLDER / "last_state.json"
 SETTINGS_PATH   = _FOLDER / "settings.json"
 
-# FIX: fan RPM keys renamed from fan1_rpm/fan2_rpm → CPU_FAN_rpm/GPU_FAN_rpm
-#      to match dll_bridge.fan_get_status() output and the load calls in
-#      main_window._build_fan_page() (self._limits.get("CPU_FAN_rpm", 8000)).
-#      The old names meant saved RPM limits were never applied to the
-#      speedometer max scale — it always fell back to the hardcoded 8000.
 _DEFAULT_LIMITS = {
-    "cpu_power":   65,    # W
-    "cpu_temp":   100,    # °C
-    "gpu_power":   80,    # W
-    "gpu_temp":   100,    # °C
-    "CPU_FAN_rpm": 6000,  # RPM
-    "GPU_FAN_rpm": 6000,  # RPM
+    "cpu_power":   65,
+    "cpu_temp":   100,
+    "gpu_power":   80,
+    "gpu_temp":   100,
+    "CPU_FAN_rpm": 6000,
+    "GPU_FAN_rpm": 6000,
 }
 
 
 def _ensure_folder():
     _FOLDER.mkdir(parents=True, exist_ok=True)
+
+
+def _read_settings() -> dict:
+    if SETTINGS_PATH.exists():
+        try:
+            return json.loads(SETTINGS_PATH.read_text())
+        except Exception:
+            pass
+    return {}
+
+
+def _write_settings(data: dict):
+    _ensure_folder()
+    SETTINGS_PATH.write_text(json.dumps(data, indent=2))
 
 
 def load_profiles() -> dict:
@@ -51,7 +58,6 @@ def save_profiles(profiles: dict):
 
 
 def load_last_state() -> dict:
-    """Returns last saved color/effect/brightness, or None if not found."""
     if LAST_STATE_PATH.exists():
         try:
             return json.loads(LAST_STATE_PATH.read_text())
@@ -70,27 +76,39 @@ def save_last_state(r: int, g: int, b: int, brightness: int, effect):
 
 
 def load_limits() -> dict:
-    """Returns gauge max values (TDP/RPM limits), with defaults for missing keys."""
     limits = dict(_DEFAULT_LIMITS)
-    if SETTINGS_PATH.exists():
-        try:
-            saved = json.loads(SETTINGS_PATH.read_text())
-            for k in _DEFAULT_LIMITS:
-                if k in saved and isinstance(saved[k], (int, float)) and saved[k] > 0:
-                    limits[k] = saved[k]
-        except Exception:
-            pass
+    saved = _read_settings()
+    for k in _DEFAULT_LIMITS:
+        if k in saved and isinstance(saved[k], (int, float)) and saved[k] > 0:
+            limits[k] = saved[k]
     return limits
 
 
 def save_limits(limits: dict):
-    _ensure_folder()
-    # Merge with existing settings so we don't wipe other keys
-    existing = {}
-    if SETTINGS_PATH.exists():
-        try:
-            existing = json.loads(SETTINGS_PATH.read_text())
-        except Exception:
-            pass
-    existing.update({k: limits[k] for k in _DEFAULT_LIMITS if k in limits})
-    SETTINGS_PATH.write_text(json.dumps(existing, indent=2))
+    data = _read_settings()
+    data.update({k: limits[k] for k in _DEFAULT_LIMITS if k in limits})
+    _write_settings(data)
+
+
+def load_quick_colors() -> list:
+    """Returns list of [r, g, b] user-added quick colors."""
+    data = _read_settings()
+    colors = data.get("quick_colors", [])
+    # validate — each entry must be a list/tuple of 3 ints 0-255
+    result = []
+    for c in colors:
+        if isinstance(c, (list, tuple)) and len(c) == 3:
+            try:
+                r, g, b = int(c[0]), int(c[1]), int(c[2])
+                if all(0 <= v <= 255 for v in (r, g, b)):
+                    result.append([r, g, b])
+            except Exception:
+                pass
+    return result
+
+
+def save_quick_colors(colors: list):
+    """Saves list of [r, g, b] to settings.json under quick_colors."""
+    data = _read_settings()
+    data["quick_colors"] = [[int(r), int(g), int(b)] for r, g, b in colors]
+    _write_settings(data)
