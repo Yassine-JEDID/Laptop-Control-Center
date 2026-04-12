@@ -12,7 +12,7 @@ Unicode True
 
 ; ── Metadata ────────────────────────────────────────────────
 !define APP_NAME        "Control Center"
-!define APP_VERSION     "1.03"
+!define APP_VERSION     "1.04"
 !define APP_PUBLISHER   "YassineJEDID"
 !define APP_EXE         "ControlCenter.exe"
 !define INSTALL_DIR     "$PROGRAMFILES64\${APP_NAME}"

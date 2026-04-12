@@ -2,7 +2,8 @@
 profiles.py
 -----------
 Save/load named color profiles to Documents/ControlCenter/
-Also persists last used color/effect, monitor gauge limits, quick colors.
+Also persists last used color/effect, monitor gauge limits, quick colors,
+idle RGB settings, and power-on-battery setting.
 """
 
 import json
@@ -22,6 +23,13 @@ _DEFAULT_LIMITS = {
     "gpu_temp":   100,
     "CPU_FAN_rpm": 6000,
     "GPU_FAN_rpm": 6000,
+}
+
+_DEFAULT_IDLE = {
+    "idle_rgb_enabled":  True,
+    "idle_t1":           60,    # seconds → dim breathing
+    "idle_t2":           300,   # seconds → RGB off
+    "battery_powersave": True,  # auto power-save when on battery
 }
 
 
@@ -91,10 +99,8 @@ def save_limits(limits: dict):
 
 
 def load_quick_colors() -> list:
-    """Returns list of [r, g, b] user-added quick colors."""
     data = _read_settings()
     colors = data.get("quick_colors", [])
-    # validate — each entry must be a list/tuple of 3 ints 0-255
     result = []
     for c in colors:
         if isinstance(c, (list, tuple)) and len(c) == 3:
@@ -108,7 +114,29 @@ def load_quick_colors() -> list:
 
 
 def save_quick_colors(colors: list):
-    """Saves list of [r, g, b] to settings.json under quick_colors."""
     data = _read_settings()
     data["quick_colors"] = [[int(r), int(g), int(b)] for r, g, b in colors]
+    _write_settings(data)
+
+
+def load_idle_settings() -> dict:
+    """Returns idle RGB + battery power settings with defaults."""
+    out  = dict(_DEFAULT_IDLE)
+    data = _read_settings()
+    for k, default in _DEFAULT_IDLE.items():
+        if k in data:
+            val = data[k]
+            # type-check: bools stay bool, ints stay int
+            if isinstance(default, bool) and isinstance(val, bool):
+                out[k] = val
+            elif isinstance(default, int) and isinstance(val, int) and val > 0:
+                out[k] = val
+    return out
+
+
+def save_idle_settings(settings: dict):
+    data = _read_settings()
+    for k in _DEFAULT_IDLE:
+        if k in settings:
+            data[k] = settings[k]
     _write_settings(data)

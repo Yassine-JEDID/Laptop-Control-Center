@@ -25,7 +25,7 @@ import sys
 from dll_bridge    import keyboard
 import dll_bridge as _dll_bridge
 from threads       import EffectThread, ScreenSampler
-from profiles      import load_profiles, save_profiles, load_last_state, save_last_state, load_limits, save_limits, load_quick_colors, save_quick_colors
+from profiles      import load_profiles, save_profiles, load_last_state, save_last_state, load_limits, save_limits, load_quick_colors, save_quick_colors, load_idle_settings, save_idle_settings
 from keyboard_view import KeyboardView
 from monitor       import get_cpu_usage, get_gpu_stats, nvml_available
 
@@ -188,8 +188,15 @@ class MainWindow:
         self._nav_btns     = {}
         self._power_poll   = None
         self._fan_poll     = None
-        # keep icon references so GC doesn't collect them
         self._icon_refs    = {}
+
+        # ── idle / power state ────────────────────────────────────────────────
+        idle_cfg = load_idle_settings()
+        self._idle_cfg            = idle_cfg
+        self._rgb_idle_state      = "active"   # active / idle / sleep
+        self._pre_idle_effect     = None       # effect to restore on wake
+        self._on_ac               = None       # True/False/None
+        self._battery_pct         = None
 
         root.report_callback_exception = self._report_tk_exception
 
@@ -207,6 +214,8 @@ class MainWindow:
 
         keyboard.set_colour(*_state["color"])
         keyboard.set_brightness(0)
+        # disable EC sleep timer — software handles idle now
+        keyboard.turn_sleep_timer_off()
 
         self._build_ui()
         self._bind_shortcuts()
@@ -216,6 +225,25 @@ class MainWindow:
             self.root.after(200, lambda: self._activate_effect(last["effect"]))
 
         self.root.after(400, self._restore_brightness)
+
+        # ── start monitors ────────────────────────────────────────────────────
+        from power_monitor import PowerMonitor, IdleMonitor
+
+        self._power_monitor = PowerMonitor(
+            root,
+            on_ac_change      = self._on_ac_changed,
+            on_battery_change = self._on_battery_changed,
+        )
+        self._power_monitor.start()
+
+        self._idle_monitor = IdleMonitor(
+            root,
+            idle_t1          = idle_cfg["idle_t1"],
+            idle_t2          = idle_cfg["idle_t2"],
+            on_state_change  = self._on_rgb_idle_state,
+            enabled          = idle_cfg["idle_rgb_enabled"],
+        )
+        self._idle_monitor.start()
 
     @staticmethod
     def _report_tk_exception(exc_type, exc_value, exc_tb):
@@ -245,7 +273,81 @@ class MainWindow:
 
         _step(0)
 
-    # ── Layout ────────────────────────────────────────────────────────────────
+    # ── Power / battery callbacks ─────────────────────────────────────────────
+
+    def _on_ac_changed(self, on_ac: bool):
+        self._on_ac = on_ac
+        self._update_battery_ui()
+        if self._idle_cfg.get("battery_powersave", True):
+            if on_ac:
+                keyboard.set_power_mode(keyboard.POWER_PERFORMANCE)
+            else:
+                keyboard.set_power_mode(keyboard.POWER_SAVING)
+        if self._active_page == "power":
+            try:
+                self._set_power_mode(keyboard.get_power_mode(), write=False)
+            except Exception:
+                pass
+
+    def _on_battery_changed(self, pct):
+        self._battery_pct = pct
+        self._update_battery_ui()
+
+    def _update_battery_ui(self):
+        if not hasattr(self, "_batt_lbl"):
+            return
+        pct   = self._battery_pct
+        on_ac = self._on_ac
+        if pct is None:
+            self._batt_lbl.config(text="🔋 —")
+            return
+        icon = "🔌" if on_ac else ("🔋" if pct > 20 else "🪫")
+        self._batt_lbl.config(text=f"{icon} {pct}%")
+
+    # ── RGB idle state machine ────────────────────────────────────────────────
+
+    def _on_rgb_idle_state(self, new_state: str):
+        from power_monitor import RGB_ACTIVE, RGB_IDLE, RGB_SLEEP
+        if new_state == self._rgb_idle_state:
+            return
+        prev = self._rgb_idle_state
+        self._rgb_idle_state = new_state
+
+        if new_state == RGB_ACTIVE:
+            self._rgb_wake()
+        elif new_state == RGB_IDLE:
+            if prev == RGB_ACTIVE:
+                self._pre_idle_effect = _state.get("active_effect", "static")
+            _stop_all()
+            r, g, b = _state["color"]
+            from threads import EffectThread
+            t = EffectThread("breathing", (r, g, b), 0.5,
+                             lambda rv, gv, bv: self._idle_callback(rv, gv, bv))
+            t.start(self.root)
+            _state["effect_thread"] = t
+        elif new_state == RGB_SLEEP:
+            if prev == RGB_ACTIVE:
+                self._pre_idle_effect = _state.get("active_effect", "static")
+            _stop_all()
+            keyboard.set_brightness(0)
+            keyboard.turn_off()
+
+    def _idle_callback(self, r, g, b):
+        scale = 0.30
+        keyboard.set_colour(int(r*scale), int(g*scale), int(b*scale))
+
+    def _rgb_wake(self):
+        keyboard.turn_on()
+        keyboard.set_brightness(_state["brightness"])
+        effect = self._pre_idle_effect or "static"
+        self._pre_idle_effect = None
+        if effect == "static":
+            keyboard.set_colour(*_state["color"])
+            _state["active_effect"] = "static"
+        else:
+            self._activate_effect(effect)
+
+
 
     def _build_ui(self):
         self._sidebar = tk.Frame(self.root, bg=BG_PANEL, width=SIDEBAR_W)
@@ -282,6 +384,12 @@ class MainWindow:
             self._nav_btns[key] = btn
 
         tk.Frame(self._sidebar, bg=BG_PANEL).pack(fill="both", expand=True)
+
+        # battery indicator
+        self._batt_lbl = tk.Label(self._sidebar, text="🔋 —",
+                                   font=("Segoe UI", 9), fg=TEXT_DIM, bg=BG_PANEL)
+        self._batt_lbl.pack(pady=(0, 4))
+
         tk.Label(self._sidebar,
                  text=" Alt + (*) (/)  cycle \n Alt + (+)/(-)  bright \n Build By Yassine Jedid \n To suggest a new feature:\n jdidyassine@gmail.com",
                  font=("Consolas", 7), fg=TEXT_DIM, bg=BG_PANEL,
@@ -765,7 +873,7 @@ class MainWindow:
         keyboard.set_colour(r,g,b)
         if hasattr(self, "_wheel"):
             self._wheel.set_color(r, g, b)
-        self._update_kb(r,g,b)
+        self._sync_color_widgets(r, g, b)
 
     def _apply_brightness(self, r, g, b):
         bri = _state.get("brightness", 255)
@@ -1256,6 +1364,61 @@ class MainWindow:
                  font=("Consolas",7), fg=TEXT_DIM, bg=BG_CARD).pack()
 
         tk.Frame(body, bg=BORDER, height=1).pack(fill="x", pady=(14,10))
+        tk.Label(body, text="IDLE & POWER", font=("Consolas",8),
+                 fg=TEXT_DIM, bg=BG).pack(anchor="w", pady=(0,6))
+
+        # auto power-save on battery
+        def _on_battery_ps(on):
+            self._idle_cfg["battery_powersave"] = on
+            save_idle_settings(self._idle_cfg)
+
+        toggle_row("Power-save on Battery",
+                   "Switch to power saving mode when unplugged",
+                   self._idle_cfg.get("battery_powersave", True),
+                   _on_battery_ps)
+
+        # idle RGB enable/disable
+        def _on_idle_rgb(on):
+            self._idle_cfg["idle_rgb_enabled"] = on
+            save_idle_settings(self._idle_cfg)
+            if hasattr(self, "_idle_monitor"):
+                self._idle_monitor.enabled = on
+
+        toggle_row("Idle RGB Control",
+                   "Dim then turn off keyboard when idle",
+                   self._idle_cfg.get("idle_rgb_enabled", True),
+                   _on_idle_rgb)
+
+        # idle T1 slider
+        def _slider_row(parent, label, key, lo, hi, unit, default):
+            card = self._card(parent)
+            card.pack(fill="x", pady=5)
+            inner = tk.Frame(card, bg=BG_CARD, padx=18, pady=10)
+            inner.pack(fill="x")
+            tk.Label(inner, text=label, font=("Segoe UI", 11, "bold"),
+                     fg=TEXT, bg=BG_CARD, anchor="w").pack(side="left")
+            val_lbl = tk.Label(inner, text=f"{self._idle_cfg.get(key, default)}{unit}",
+                               font=("Consolas", 10, "bold"), fg=ACCENT, bg=BG_CARD, width=7)
+            val_lbl.pack(side="right")
+            var = tk.IntVar(value=self._idle_cfg.get(key, default))
+            def _upd(v):
+                iv = int(float(v))
+                val_lbl.config(text=f"{iv}{unit}")
+                self._idle_cfg[key] = iv
+                save_idle_settings(self._idle_cfg)
+                if hasattr(self, "_idle_monitor"):
+                    setattr(self._idle_monitor, key, iv)
+            tk.Scale(inner, variable=var, from_=lo, to=hi, resolution=5,
+                     orient="horizontal", length=180,
+                     bg=BG_CARD, fg=TEXT, highlightthickness=0,
+                     troughcolor=BG_PANEL, activebackground=ACCENT,
+                     sliderrelief="flat", showvalue=False,
+                     command=_upd).pack(side="right", padx=(0,8))
+
+        _slider_row(body, "Dim after",  "idle_t1",  10,  600, "s", 60)
+        _slider_row(body, "Off after",  "idle_t2",  30, 1800, "s", 300)
+
+        tk.Frame(body, bg=BORDER, height=1).pack(fill="x", pady=(14,10))
         tk.Label(body, text="UPDATES", font=("Consolas",8),
                  fg=TEXT_DIM, bg=BG).pack(anchor="w", pady=(0,6))
 
@@ -1355,5 +1518,6 @@ class MainWindow:
 
     def on_close(self):
         _stop_all()
-        if hasattr(self, "_hotkeys"): self._hotkeys.stop()
+        if hasattr(self, "_hotkeys"):      self._hotkeys.stop()
+        if hasattr(self, "_idle_monitor"): self._idle_monitor.stop()
         self.root.destroy()
