@@ -42,6 +42,7 @@ _ID_TOGGLE = 5
 
 EFFECTS = [
     "screen_sync",
+    "screen_sweep",
     "wave_rgb",
     "breathing",
     "fire",

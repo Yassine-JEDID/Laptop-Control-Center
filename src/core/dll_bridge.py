@@ -2,12 +2,12 @@
 dll_bridge.py
 -------------
 ctypes wrapper for InsydeDCHU.dll
-Exposes a singleton `keyboard` used throughout the app.
+Exposes a singleton 'keyboard' used throughout the app.
 
 Reverse-engineered from keyboardled_reverse C# source.
 
 IMPORTANT: InsydeDCHU.dll must be called from the main thread only.
-set_colour() and set_brightness() are safe to call from any thread —
+set_colour() and set_brightness() are safe to call from any thread -
 they post to tkinter's main loop if called from a background thread.
 """
 
@@ -236,13 +236,13 @@ class KeyboardDLL:
           [4-5]  = fan2 raw RPM counter
           [16]   = fan1 duty (0-255)
           [17]   = fan2 duty (0-255)
-          [18]   = CPU temp °C
-          [19]   = GPU temp °C
+          [18]   = CPU temp C
+          [19]   = GPU temp C
 
-        FIX: keys renamed from fan1_rpm/fan2_rpm → CPU_FAN_rpm/GPU_FAN_rpm
+        FIX: keys renamed from fan1_rpm/fan2_rpm -> CPU_FAN_rpm/GPU_FAN_rpm
              to match the names used in main_window._poll_fan_status() and
              profiles._DEFAULT_LIMITS. The old names caused the speedometers
-             to always receive None and display "— RPM".
+             to always receive None and display "- RPM".
         """
         data = self._get_buf(12, 256)
 
@@ -250,14 +250,25 @@ class KeyboardDLL:
             raw = lo + (hi << 8)
             return round(60.0 / (5.56521739130435e-05 * raw) * 2.0) if raw else 0
 
+        def norm_temp(*values):
+            for value in values:
+                try:
+                    iv = int(value)
+                except Exception:
+                    continue
+                if 1 <= iv <= 125:
+                    return iv
+            return None
+
         return {
             "CPU_FAN_rpm": decode_rpm(data[2], data[3]),
             "GPU_FAN_rpm": decode_rpm(data[4], data[5]),
             "fan1_duty":   round(data[16] / 255.0 * 100),
             "fan2_duty":   round(data[17] / 255.0 * 100),
-            "cpu_temp":    data[18],
-            # GPU temp: byte[19] but 255 = invalid/not-ready, try [20] as fallback
-            "gpu_temp":    data[19] if data[19] != 255 else data[20],
+            "cpu_temp":    norm_temp(data[18]),
+            # GPU temp bytes can report invalid sentinels; normalize them to None
+            # so higher-level monitor fallback can supply a usable value.
+            "gpu_temp":    norm_temp(data[19], data[20]),
         }
 
     def fan_get_mode(self) -> int:

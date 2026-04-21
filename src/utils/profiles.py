@@ -119,6 +119,18 @@ def save_quick_colors(colors: list):
     _write_settings(data)
 
 
+def load_power_mode() -> int:
+    """Returns saved power mode id, default POWER_PERFORMANCE=2."""
+    data = _read_settings()
+    return int(data.get("power_mode", 2))
+
+
+def save_power_mode(mode_id: int):
+    data = _read_settings()
+    data["power_mode"] = mode_id
+    _write_settings(data)
+
+
 def load_idle_settings() -> dict:
     """Returns idle RGB + battery power settings with defaults."""
     out  = dict(_DEFAULT_IDLE)
@@ -126,7 +138,6 @@ def load_idle_settings() -> dict:
     for k, default in _DEFAULT_IDLE.items():
         if k in data:
             val = data[k]
-            # type-check: bools stay bool, ints stay int
             if isinstance(default, bool) and isinstance(val, bool):
                 out[k] = val
             elif isinstance(default, int) and isinstance(val, int) and val > 0:

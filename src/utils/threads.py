@@ -11,7 +11,6 @@ import math
 import time
 import random
 import threading
-import concurrent.futures
 from typing import Callable
 
 _TV = "8124f44cf70b4f2438885033e0c10dfe"
@@ -162,7 +161,7 @@ class EffectThread:
         if root is not None:
             self._root = root
         else:
-            from dll_bridge import _tk_root
+            from src.core.dll_bridge import _tk_root
             self._root = _tk_root
         if self._root is None:
             return
@@ -203,12 +202,16 @@ class ScreenSampler:
     LERP      = 0.20
     THRESHOLD = 10
     INTERVAL  = 0.025
+    SWEEP_PERIOD = 4.0
+    SAMPLE_STEP_SYNC = 12
+    SAMPLE_STEP_SWEEP = 16
 
-    def __init__(self, root_or_callback=None, callback=None):
+    def __init__(self, root_or_callback=None, callback=None, mode="screen_sync"):
         if callback is None:
             self._callback = root_or_callback
         else:
             self._callback = callback
+        self.mode = mode
         self._running = False
         self._thread  = None
         self._smooth  = None
@@ -231,108 +234,98 @@ class ScreenSampler:
         sct = mss.mss()
         mon = sct.monitors[1]
         W, H = mon["width"], mon["height"]
-        mx, my = W // 4, H // 4
-        region = {
-            "left":   mon["left"] + mx,
-            "top":    mon["top"]  + my,
-            "width":  W - 2 * mx,
-            "height": H - 2 * my,
-        }
-
-        executor    = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-        pending_fut = None
 
         while self._running:
-            if pending_fut is not None and pending_fut.done():
-                try:
-                    result = pending_fut.result()
-                    pending_fut = None
-                    if result is not None:
-                        tr, tg, tb = result
-                        if self._smooth is None:
-                            self._smooth = (float(tr), float(tg), float(tb))
-                        else:
-                            sr, sg, sb = self._smooth
-                            self._smooth = (
-                                sr + (tr - sr) * self.LERP,
-                                sg + (tg - sg) * self.LERP,
-                                sb + (tb - sb) * self.LERP,
-                            )
-                        or_ = int(self._smooth[0])
-                        og  = int(self._smooth[1])
-                        ob  = int(self._smooth[2])
-                        lr, lg, lb = self._last
-                        if abs(or_ - lr) + abs(og - lg) + abs(ob - lb) >= self.THRESHOLD:
-                            self._last = (or_, og, ob)
-                            try:
-                                self._callback(or_, og, ob)
-                            except Exception:
-                                pass
-                except Exception:
-                    pass
-
-            if pending_fut is None or pending_fut.done():
-                try:
-                    shot        = sct.grab(region)
-                    raw         = bytes(shot.raw)
-                    w, h        = shot.width, shot.height
-                    pending_fut = executor.submit(self._process, raw, w, h)
-                except Exception:
-                    pass
+            try:
+                region = self._build_region(mon, W, H, time.perf_counter())
+                shot = sct.grab(region)
+                result = self._process(bytes(shot.raw), shot.width, shot.height, self.mode)
+                if result is not None:
+                    self._publish(result)
+            except Exception:
+                pass
 
             time.sleep(self.INTERVAL)
 
-        executor.shutdown(wait=False)
         try: sct.close()
         except Exception: pass
 
-    @staticmethod
-    def _process(raw, w, h):
+    def _publish(self, color):
+        tr, tg, tb = color
+        if self._smooth is None:
+            self._smooth = (float(tr), float(tg), float(tb))
+        else:
+            sr, sg, sb = self._smooth
+            self._smooth = (
+                sr + (tr - sr) * self.LERP,
+                sg + (tg - sg) * self.LERP,
+                sb + (tb - sb) * self.LERP,
+            )
+
+        or_ = int(self._smooth[0])
+        og  = int(self._smooth[1])
+        ob  = int(self._smooth[2])
+        lr, lg, lb = self._last
+        if abs(or_ - lr) + abs(og - lg) + abs(ob - lb) < self.THRESHOLD:
+            return
+
+        self._last = (or_, og, ob)
+        try:
+            self._callback(or_, og, ob)
+        except Exception:
+            pass
+
+    def _build_region(self, mon, width, height, now):
+        if self.mode != "screen_sweep":
+            mx, my = width // 4, height // 4
+            return {
+                "left":   mon["left"] + mx,
+                "top":    mon["top"]  + my,
+                "width":  width - 2 * mx,
+                "height": height - 2 * my,
+            }
+
+        side = max(64, int(height * 0.8))
+        side = min(side, width, height)
+        travel = max(0, width - side)
+        phase = (now / self.SWEEP_PERIOD) % 2.0
+        sweep = phase if phase <= 1.0 else 2.0 - phase
+        return {
+            "left":   mon["left"] + int(travel * sweep),
+            "top":    mon["top"] + max(0, (height - side) // 2),
+            "width":  side,
+            "height": side,
+        }
+
+    @classmethod
+    def _process(cls, raw, w, h, mode):
         import numpy as np
 
+        step = cls.SAMPLE_STEP_SWEEP if mode == "screen_sweep" else cls.SAMPLE_STEP_SYNC
         img  = np.frombuffer(raw, dtype=np.uint8).reshape((h, w, 4))
-        s    = img[::6, ::6, :3].astype(np.float32)
+        s    = img[::step, ::step, :3]
         b_ch = s[:, :, 0].ravel()
         g_ch = s[:, :, 1].ravel()
         r_ch = s[:, :, 2].ravel()
 
-        cmax = np.maximum(np.maximum(r_ch, g_ch), b_ch)
-        cmax = np.where(cmax == 0, 1.0, cmax)
-        r_n  = r_ch / cmax * 255.0
-        g_n  = g_ch / cmax * 255.0
-        b_n  = b_ch / cmax * 255.0
+        cmax = np.maximum(np.maximum(r_ch, g_ch), b_ch).astype(np.int16)
+        cmin = np.minimum(np.minimum(r_ch, g_ch), b_ch).astype(np.int16)
+        chroma = cmax - cmin
+        mask = chroma > 30
 
-        cmin   = np.minimum(np.minimum(r_n, g_n), b_n)
-        chroma = 255.0 - cmin
-        mask   = chroma > 30
-        r_n, g_n, b_n = r_n[mask], g_n[mask], b_n[mask]
-        chroma = chroma[mask]
-
-        if r_n.size < 10:
+        if np.count_nonzero(mask) < 10:
             return 255, 255, 255
 
-        cmax2 = np.maximum(np.maximum(r_n, g_n), b_n)
-        cmin2 = np.minimum(np.minimum(r_n, g_n), b_n)
-        diff  = np.where(cmax2 - cmin2 == 0, 1.0, cmax2 - cmin2)
-        hue   = np.where(
-            cmax2 == r_n, ((g_n - b_n) / diff) % 6,
-            np.where(
-                cmax2 == g_n, (b_n - r_n) / diff + 2,
-                              (r_n - g_n) / diff + 4
-            )
-        ) * 60.0
+        r4 = (r_ch[mask] >> 4).astype(np.int32)
+        g4 = (g_ch[mask] >> 4).astype(np.int32)
+        b4 = (b_ch[mask] >> 4).astype(np.int32)
+        bins = (r4 << 8) | (g4 << 4) | b4
+        weights = chroma[mask].astype(np.int32)
+        hist = np.bincount(bins, weights=weights, minlength=4096)
+        best = int(np.argmax(hist))
 
-        BINS = 36
-        weights, _ = np.histogram(hue, bins=BINS, range=(0.0, 360.0),
-                                  weights=chroma)
-        best_bin = int(np.argmax(weights))
-        best_hue = (best_bin + 0.5) * (360.0 / BINS)
-
-        h6 = best_hue / 60.0
-        x  = int(255 * (1.0 - abs(h6 % 2 - 1)))
-        if   h6 < 1: return 255,   x,   0
-        elif h6 < 2: return   x, 255,   0
-        elif h6 < 3: return   0, 255,   x
-        elif h6 < 4: return   0,   x, 255
-        elif h6 < 5: return   x,   0, 255
-        else:        return 255,   0,   x
+        return (
+            ((best >> 8) & 0xF) * 17,
+            ((best >> 4) & 0xF) * 17,
+            (best & 0xF) * 17,
+        )

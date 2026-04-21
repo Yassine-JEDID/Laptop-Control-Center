@@ -37,6 +37,22 @@
     <Compile Include="profiles.py">
       <Publish>True</Publish>
     </Compile>
+    <Compile Include="src\core\cc_pipe.py" />
+    <Compile Include="src\core\cc_service.py" />
+    <Compile Include="src\core\dll_bridge.py" />
+    <Compile Include="src\core\ec_state.py" />
+    <Compile Include="src\core\hardware_worker.py" />
+    <Compile Include="src\ui\fan_curve.py" />
+    <Compile Include="src\ui\keyboard_view.py" />
+    <Compile Include="src\ui\main_window.py" />
+    <Compile Include="src\ui\ui_common.py" />
+    <Compile Include="src\utils\hotkeys.py" />
+    <Compile Include="src\utils\license_manager.py" />
+    <Compile Include="src\utils\monitor.py" />
+    <Compile Include="src\utils\power_monitor.py" />
+    <Compile Include="src\utils\profiles.py" />
+    <Compile Include="src\utils\screen_brightness.py" />
+    <Compile Include="src\utils\threads.py" />
     <Compile Include="threads.py">
       <Publish>True</Publish>
     </Compile>
@@ -49,6 +65,12 @@
   </ItemGroup>
   <ItemGroup>
     <Content Include="GigabyteControlCenter.spec" />
+  </ItemGroup>
+  <ItemGroup>
+    <Folder Include="src\" />
+    <Folder Include="src\core\" />
+    <Folder Include="src\ui\" />
+    <Folder Include="src\utils\" />
   </ItemGroup>
   <Import Project="$(MSBuildExtensionsPath32)\Microsoft\VisualStudio\v$(VisualStudioVersion)\Python Tools\Microsoft.PythonTools.targets" />
   <!-- Uncomment the CoreCompile target to enable the Build command in

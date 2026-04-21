@@ -29,7 +29,7 @@ import sys
 import traceback
 import pystray
 from PIL import Image, ImageDraw
-from main_window import MainWindow, _state
+from src.ui.main_window import MainWindow, _state
 
 
 def _crash_log(exc_type, exc_value, exc_tb):
@@ -84,7 +84,7 @@ def _tray_effect(effect):
 
 def _check_updates_tray(icon=None, item=None):
     try:
-        from updater import check_for_updates, prompt_and_update
+        from  src.utils.updater import check_for_updates, prompt_and_update
         check_for_updates(
             on_update_available=lambda v: prompt_and_update(_root, v),
             force=True
@@ -174,7 +174,7 @@ def main():
         _root.withdraw()
 
     try:
-        from updater import check_for_updates, prompt_and_update
+        from src.utils.updater import check_for_updates, prompt_and_update
         check_for_updates(
             on_update_available=lambda v: prompt_and_update(_root, v)
         )
