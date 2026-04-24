@@ -2,8 +2,6 @@
 window/fan_page.py
 ------------------
 Mixin: Fan & Thermals page.
-Base code taken verbatim from main_window.py.
-Fan curve / custom profile additions kept from the earlier split.
 """
 
 import concurrent.futures
@@ -11,18 +9,10 @@ import math
 import tkinter as tk
 
 from src.core.dll_bridge import keyboard
-from src.ui.fan_curve import (
-    DEFAULT_CPU_CURVE,
-    DEFAULT_GPU_CURVE,
-    FanCurveEditor,
-    load_fan_curves,
-    save_fan_curves,
-)
-from src.utils.monitor import get_cpu_usage, get_gpu_stats
+from src.utils.monitor import get_cpu_usage, get_gpu_name, get_cpu_name, get_gpu_stats
 from src.utils.profiles import load_limits
 
 from .constants import (
-    ACCENT,
     ACCENT3,
     BG,
     BG_CARD,
@@ -35,60 +25,85 @@ from .state import _clamp
 
 
 class FanPageMixin:
+    _FAN_OFFSET_MIN = 0
+    _FAN_OFFSET_MAX = 50
 
     def _make_speedometer(self, parent, label, color, max_rpm):
-        S = 180
-        CX = S // 2
-        CY = S // 2 + 10
-        R_OUT = 78
-        R_IN = 55
-        R_NDL = 68
-        TICKS = 7
-        START_ANG = 225
-        SWEEP = 270
+        size = 180
+        cx = size // 2
+        cy = size // 2 + 10
+        r_out = 78
+        r_in = 55
+        r_ndl = 68
+        ticks = 7
+        start_ang = 225
+        sweep = 270
 
-        c = tk.Canvas(parent, width=S, height=S, bg=BG_CARD, highlightthickness=0)
+        canvas = tk.Canvas(parent, width=size, height=size, bg=BG_CARD, highlightthickness=0)
 
-        c.create_arc(
-            CX - R_OUT, CY - R_OUT, CX + R_OUT, CY + R_OUT,
-            start=-45, extent=-SWEEP, outline=BORDER, width=2, style="arc"
+        canvas.create_arc(
+            cx - r_out,
+            cy - r_out,
+            cx + r_out,
+            cy + r_out,
+            start=-45,
+            extent=-sweep,
+            outline=BORDER,
+            width=2,
+            style="arc",
         )
-        c.create_arc(
-            CX - R_IN, CY - R_IN, CX + R_IN, CY + R_IN,
-            start=-45, extent=-SWEEP, outline="#1e1e2e", width=10, style="arc"
+        canvas.create_arc(
+            cx - r_in,
+            cy - r_in,
+            cx + r_in,
+            cy + r_in,
+            start=-45,
+            extent=-sweep,
+            outline="#1e1e2e",
+            width=10,
+            style="arc",
         )
 
-        for i in range(TICKS):
-            frac = i / (TICKS - 1)
-            angle = math.radians(START_ANG - frac * SWEEP)
-            r1, r2 = R_OUT - 2, R_OUT - 10
-            x1 = CX + r1 * math.cos(angle)
-            y1 = CY - r1 * math.sin(angle)
-            x2 = CX + r2 * math.cos(angle)
-            y2 = CY - r2 * math.sin(angle)
-            c.create_line(x1, y1, x2, y2, fill=TEXT_DIM, width=1)
+        for i in range(ticks):
+            frac = i / (ticks - 1)
+            angle = math.radians(start_ang - frac * sweep)
+            r1, r2 = r_out - 2, r_out - 10
+            x1 = cx + r1 * math.cos(angle)
+            y1 = cy - r1 * math.sin(angle)
+            x2 = cx + r2 * math.cos(angle)
+            y2 = cy - r2 * math.sin(angle)
+            canvas.create_line(x1, y1, x2, y2, fill=TEXT_DIM, width=1)
             if i % 2 == 0:
-                lx = CX + (R_OUT - 20) * math.cos(angle)
-                ly = CY - (R_OUT - 20) * math.sin(angle)
-                c.create_text(
-                    lx, ly, text=f"{int(max_rpm * frac / 1000)}k",
-                    font=("Consolas", 6), fill=TEXT_DIM
+                lx = cx + (r_out - 20) * math.cos(angle)
+                ly = cy - (r_out - 20) * math.sin(angle)
+                canvas.create_text(
+                    lx,
+                    ly,
+                    text=f"{int(max_rpm * frac / 1000)}k",
+                    font=("Consolas", 6),
+                    fill=TEXT_DIM,
                 )
 
         hub = 7
-        c.create_oval(
-            CX - hub, CY - hub, CX + hub, CY + hub,
-            fill="#2a2a3a", outline=color, width=2, tags="hub"
+        canvas.create_oval(
+            cx - hub,
+            cy - hub,
+            cx + hub,
+            cy + hub,
+            fill="#2a2a3a",
+            outline=color,
+            width=2,
+            tags="hub",
         )
-        c.create_text(CX, CY + R_OUT - 4, text=label, font=("Consolas", 8, "bold"), fill=TEXT_DIM)
-        c.create_text(CX, CY + 22, text="- RPM", font=("Consolas", 11, "bold"), fill=TEXT, tags="rpm_text")
+        canvas.create_text(cx, cy + r_out - 4, text=label, font=("Consolas", 8, "bold"), fill=TEXT_DIM)
+        canvas.create_text(cx, cy + 22, text="- RPM", font=("Consolas", 11, "bold"), fill=TEXT, tags="rpm_text")
 
         def update(rpm):
             if rpm is None:
-                c.itemconfig("rpm_text", text="- RPM")
-                c.delete("arc_fill")
-                c.delete("needle")
-                c.tag_raise("hub")
+                canvas.itemconfig("rpm_text", text="- RPM")
+                canvas.delete("arc_fill")
+                canvas.delete("needle")
+                canvas.tag_raise("hub")
                 return
 
             rpm = max(0, rpm)
@@ -96,17 +111,16 @@ class FanPageMixin:
             if rpm > max_rpm:
                 max_rpm = int(rpm * 1.2)
             frac = rpm / max_rpm
-            sweep = frac * SWEEP
-
+            filled = frac * sweep
             tip_color = "#4ade80" if frac < 0.5 else "#fb923c" if frac < 0.75 else "#f87171"
 
-            c.delete("arc_fill")
-            if sweep > 1:
-                segments = max(1, int(sweep))
+            canvas.delete("arc_fill")
+            if filled > 1:
+                segments = max(1, int(filled))
                 for i in range(segments):
                     sf = i / segments
-                    seg_start = START_ANG - sf * sweep
-                    seg_ext = -(sweep / segments + 0.5)
+                    seg_start = start_ang - sf * filled
+                    seg_ext = -(filled / segments + 0.5)
                     if sf < 0.5:
                         t = sf / 0.5
                         sr = int(74 + (251 - 74) * t)
@@ -117,23 +131,29 @@ class FanPageMixin:
                         sr = int(251 + (248 - 251) * t)
                         sg = int(146 + (113 - 146) * t)
                         sb = int(0 + (113 - 0) * t)
-                    c.create_arc(
-                        CX - R_IN, CY - R_IN, CX + R_IN, CY + R_IN,
-                        start=seg_start, extent=seg_ext,
+                    canvas.create_arc(
+                        cx - r_in,
+                        cy - r_in,
+                        cx + r_in,
+                        cy + r_in,
+                        start=seg_start,
+                        extent=seg_ext,
                         outline=f"#{sr:02x}{sg:02x}{sb:02x}",
-                        width=10, style="arc", tags="arc_fill"
+                        width=10,
+                        style="arc",
+                        tags="arc_fill",
                     )
 
-            needle_angle = math.radians(START_ANG - frac * SWEEP)
-            nx = CX + R_NDL * math.cos(needle_angle)
-            ny = CY - R_NDL * math.sin(needle_angle)
-            c.delete("needle")
-            c.create_line(CX, CY, nx, ny, fill=tip_color, width=2, tags="needle")
-            c.tag_raise("hub")
-            c.itemconfig("rpm_text", text=f"{int(rpm)} RPM", fill=tip_color)
+            needle_angle = math.radians(start_ang - frac * sweep)
+            nx = cx + r_ndl * math.cos(needle_angle)
+            ny = cy - r_ndl * math.sin(needle_angle)
+            canvas.delete("needle")
+            canvas.create_line(cx, cy, nx, ny, fill=tip_color, width=2, tags="needle")
+            canvas.tag_raise("hub")
+            canvas.itemconfig("rpm_text", text=f"{int(rpm)} RPM", fill=tip_color)
 
-        c._update = update
-        return c, update
+        canvas._update = update
+        return canvas, update
 
     def _build_fan_page(self, parent):
         self._page_header(parent, "Fan & Thermals", "Power and Fans management")
@@ -160,8 +180,6 @@ class FanPageMixin:
 
         body = tk.Frame(inner_scroll, bg=BG, padx=32, pady=20)
         body.pack(fill="both", expand=True)
-
-        from src.utils.monitor import get_cpu_name, get_gpu_name
 
         self._limits = load_limits()
         self._gauges = {}
@@ -207,14 +225,14 @@ class FanPageMixin:
         cpu_col.pack(side="left", fill="both", expand=True, padx=(0, 8))
         tk.Label(cpu_col, text="CPU", font=("Segoe UI", 10, "bold"), fg="#0071C5", bg=BG_CARD).pack(anchor="w", pady=(0, 4))
         self._gauges["cpu_usage"] = gauge(cpu_col, "Usage", "#ffffff", "%", 100)
-        self._gauges["cpu_temp"] = gauge(cpu_col, "Temp", "#f87171", "°C", self._limits.get("cpu_temp", 95))
+        self._gauges["cpu_temp"] = gauge(cpu_col, "Temp", "#f87171", " C", self._limits.get("cpu_temp", 95))
         self._gauges["cpu_power"] = gauge(cpu_col, "Power", "#ffffff", "W", self._limits.get("cpu_power", 65))
 
         gpu_col = tk.Frame(gauges_row, bg=BG_CARD, padx=14, pady=12, highlightthickness=1, highlightbackground=BORDER)
         gpu_col.pack(side="left", fill="both", expand=True, padx=(8, 0))
         tk.Label(gpu_col, text="GPU", font=("Segoe UI", 10, "bold"), fg=ACCENT3, bg=BG_CARD).pack(anchor="w", pady=(0, 4))
         self._gauges["gpu_usage"] = gauge(gpu_col, "Usage", "#ffffff", "%", 100)
-        self._gauges["gpu_temp"] = gauge(gpu_col, "Temp", "#76B900", "°C", self._limits.get("gpu_temp", 95))
+        self._gauges["gpu_temp"] = gauge(gpu_col, "Temp", "#76B900", " C", self._limits.get("gpu_temp", 95))
         self._gauges["gpu_power"] = gauge(gpu_col, "Power", "#ffffff", "W", self._limits.get("gpu_power", 100))
 
         tk.Label(body, text="FAN MODE", font=("Consolas", 8), fg=TEXT_DIM, bg=BG).pack(anchor="w", pady=(0, 6))
@@ -222,7 +240,6 @@ class FanPageMixin:
         fan_modes = [
             (keyboard.FAN_AUTO, "Auto", "Automatic fan speed", "#247AFD"),
             (keyboard.FAN_MAX, "Max", "Maximum fan speed", "#ff0f0f"),
-            (keyboard.FAN_CUSTOM, "Custom", "Use your own temperature / speed curve", "#a78bfa"),
         ]
         self._fan_cards = {}
 
@@ -236,7 +253,7 @@ class FanPageMixin:
             txt.pack(side="left", fill="both", expand=True)
             tk.Label(txt, text=label, font=("Segoe UI", 11, "bold"), fg=TEXT, bg=BG_CARD, anchor="w").pack(fill="x")
             tk.Label(txt, text=desc, font=("Segoe UI", 9), fg=TEXT_DIM, bg=BG_CARD, anchor="w").pack(fill="x")
-            dot = tk.Label(inner, text="●", font=("Segoe UI", 16), fg=color, bg=BG_CARD)
+            dot = tk.Label(inner, text="o", font=("Segoe UI", 16), fg=color, bg=BG_CARD)
             dot.pack(side="right", padx=8)
             dot.pack_forget()
             self._fan_cards[mode_id] = (card, dot, color)
@@ -248,14 +265,18 @@ class FanPageMixin:
 
             _bind_fan(card, mode_id)
 
-        self._curve_panel = tk.Frame(body, bg=BG)
-        self._curve_panel.pack(fill="x", pady=(8, 0))
-        self._build_curve_panel(self._curve_panel)
+        self._offset_panel = tk.Frame(body, bg=BG)
+        self._offset_panel.pack(fill="x", pady=(8, 0))
+        self._build_offset_panel(self._offset_panel)
 
         try:
-            self._set_fan_mode(keyboard.fan_get_mode(), write=False)
+            current_mode = keyboard.fan_get_mode()
         except Exception:
-            self._set_fan_mode(keyboard.FAN_AUTO, write=False)
+            current_mode = keyboard.FAN_AUTO
+
+        if current_mode not in self._fan_cards:
+            current_mode = keyboard.FAN_AUTO
+        self._set_fan_mode(current_mode, write=False)
 
     def _set_fan_mode(self, mode_id, write=True):
         for mid, (card, dot, color) in self._fan_cards.items():
@@ -266,35 +287,27 @@ class FanPageMixin:
                 card.config(highlightbackground=BORDER)
                 dot.pack_forget()
 
-        if hasattr(self, "_curve_container"):
-            if mode_id == keyboard.FAN_CUSTOM:
-                self._curve_container.pack(fill="x")
-            else:
-                self._curve_container.pack_forget()
-
         if write:
-            if mode_id == keyboard.FAN_CUSTOM:
-                self._apply_custom_curve()
-            else:
-                keyboard.fan_set_mode(mode_id)
+            keyboard.fan_set_mode(mode_id)
 
-        if hasattr(self, "_curve_status") and mode_id != keyboard.FAN_CUSTOM:
-            self._curve_status.config(text=f"Firmware mode set to {mode_id}.", fg=TEXT_DIM)
+        if hasattr(self, "_offset_status"):
+            mode_name = {keyboard.FAN_AUTO: "Auto", keyboard.FAN_MAX: "Max"}.get(mode_id, str(mode_id))
+            self._offset_status.config(text=f"Fan mode set to {mode_name}.", fg=TEXT_DIM)
 
     def _update_gauge(self, key, value):
         bar_w = 160
         if key not in self._gauges:
             return
-        c, bar, val_lbl, max_val, color, unit = self._gauges[key]
+        canvas, bar, val_lbl, max_val, color, unit = self._gauges[key]
         if value is None:
             val_lbl.config(text="-", fg=TEXT_DIM)
-            c.coords(bar, 0, 0, 0, 8)
+            canvas.coords(bar, 0, 0, 0, 8)
             return
         pct = _clamp(value / max_val, 0, 1)
         width = int(pct * bar_w)
         fill = "#f87171" if pct > 0.85 else "#fb923c" if pct > 0.6 else color
-        c.coords(bar, 0, 0, width, 8)
-        c.itemconfig(bar, fill=fill)
+        canvas.coords(bar, 0, 0, width, 8)
+        canvas.itemconfig(bar, fill=fill)
         val_lbl.config(text=f"{int(value)}{unit}", fg=TEXT_DIM)
 
     def _poll_fan_status(self):
@@ -305,32 +318,25 @@ class FanPageMixin:
             self._fan_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
             self._fan_sys_result = None
 
-        r = {}
+        result = {}
 
         try:
-            s = keyboard.fan_get_status()
-            r["CPU_FAN_rpm"] = s.get("CPU_FAN_rpm")
-            r["GPU_FAN_rpm"] = s.get("GPU_FAN_rpm")
-            r["cpu_temp"] = s.get("cpu_temp")
-            r["gpu_temp"] = s.get("gpu_temp")
+            status = keyboard.fan_get_status()
+            result["CPU_FAN_rpm"] = status.get("CPU_FAN_rpm")
+            result["GPU_FAN_rpm"] = status.get("GPU_FAN_rpm")
+            result["cpu_temp"] = status.get("cpu_temp")
+            result["gpu_temp"] = status.get("gpu_temp")
         except Exception:
             pass
 
-        sys_r = self._fan_sys_result
+        sys_result = self._fan_sys_result
         self._fan_sys_result = None
-        if sys_r is not None:
-            r.update(sys_r)
-            if r.get("gpu_temp") in (None, 0) and sys_r.get("gpu_temp"):
-                r["gpu_temp"] = sys_r["gpu_temp"]
+        if sys_result is not None:
+            result.update(sys_result)
+            if result.get("gpu_temp") in (None, 0) and sys_result.get("gpu_temp"):
+                result["gpu_temp"] = sys_result["gpu_temp"]
 
-        self._apply_poll(r)
-
-        cpu_t = r.get("cpu_temp")
-        gpu_t = r.get("gpu_temp")
-        if cpu_t and hasattr(self, "_cpu_curve_editor"):
-            self._cpu_curve_editor.set_live_temp(cpu_t)
-        if gpu_t and hasattr(self, "_gpu_curve_editor"):
-            self._gpu_curve_editor.set_live_temp(gpu_t)
+        self._apply_poll(result)
 
         def _sys_fetch():
             out = {}
@@ -350,138 +356,194 @@ class FanPageMixin:
         self._fan_executor.submit(_sys_fetch)
         self._fan_poll = self.root.after(750, self._poll_fan_status)
 
-    def _apply_poll(self, r):
+    def _apply_poll(self, result):
         try:
             if hasattr(self, "_fan_canvas_cpu"):
-                self._fan_canvas_cpu._update(r.get("CPU_FAN_rpm"))
+                self._fan_canvas_cpu._update(result.get("CPU_FAN_rpm"))
         except Exception:
             pass
         try:
             if hasattr(self, "_fan_canvas_gpu"):
-                self._fan_canvas_gpu._update(r.get("GPU_FAN_rpm"))
+                self._fan_canvas_gpu._update(result.get("GPU_FAN_rpm"))
         except Exception:
             pass
-        for k in ("cpu_temp", "cpu_usage", "gpu_usage", "gpu_temp", "gpu_power"):
+
+        for key in ("cpu_temp", "cpu_usage", "gpu_usage", "gpu_temp", "gpu_power"):
             try:
-                self._update_gauge(k, r.get(k))
+                self._update_gauge(key, result.get(key))
             except Exception:
                 pass
+
         try:
             self._update_gauge("cpu_power", None)
         except Exception:
             pass
 
-    def _build_curve_panel(self, parent):
-        curves = load_fan_curves()
-        self._fan_curves = curves
-
+    def _build_offset_panel(self, parent):
         container = tk.Frame(parent, bg=BG_CARD, highlightthickness=1, highlightbackground=BORDER)
         container.pack(fill="x")
-        self._curve_container = container
 
         header = tk.Frame(container, bg=BG_CARD, padx=16, pady=10)
         header.pack(fill="x")
-        tk.Label(header, text="CUSTOM FAN CURVE", font=("Consolas", 8, "bold"), fg="#a78bfa", bg=BG_CARD).pack(side="left")
+        tk.Label(header, text="FAN OFFSET", font=("Consolas", 8, "bold"), fg=ACCENT3, bg=BG_CARD).pack(side="left")
         tk.Label(
             header,
-            text="Drag the 3 control points to shape the custom fan response",
+            text="Use firmware fan offset while the custom profile command is unreliable",
             font=("Segoe UI", 8),
             fg=TEXT_DIM,
             bg=BG_CARD,
         ).pack(side="left", padx=(12, 0))
 
-        editors_row = tk.Frame(container, bg=BG_CARD, padx=16, pady=4)
-        editors_row.pack(fill="x")
+        body = tk.Frame(container, bg=BG_CARD, padx=16, pady=10)
+        body.pack(fill="x")
 
-        cpu_col = tk.Frame(editors_row, bg=BG_CARD)
-        cpu_col.pack(side="left", padx=(0, 24))
-        tk.Label(cpu_col, text="CPU Fan", font=("Segoe UI", 10, "bold"), fg="#fb923c", bg=BG_CARD).pack(anchor="w")
-        tk.Label(cpu_col, text="<- Temp (°C) ->   ^ Fan duty (%)", font=("Consolas", 6), fg=TEXT_DIM, bg=BG_CARD).pack(anchor="w")
-        self._cpu_curve_editor = FanCurveEditor(
-            cpu_col,
-            color="#fb923c",
-            points=curves["cpu"],
-            on_change=lambda pts: self._on_curve_change("cpu", pts),
+        self._fan_offset_var = tk.IntVar(value=0)
+        self._offset_value_label = tk.Label(
+            body,
+            text="+0%",
+            font=("Segoe UI", 18, "bold"),
+            fg=TEXT,
+            bg=BG_CARD,
+            width=5,
         )
-        self._cpu_curve_editor.pack(pady=(4, 0))
+        self._offset_value_label.pack(side="left", padx=(0, 14))
 
-        gpu_col = tk.Frame(editors_row, bg=BG_CARD)
-        gpu_col.pack(side="left")
-        tk.Label(gpu_col, text="GPU Fan", font=("Segoe UI", 10, "bold"), fg=ACCENT3, bg=BG_CARD).pack(anchor="w")
-        tk.Label(gpu_col, text="<- Temp (°C) ->   ^ Fan duty (%)", font=("Consolas", 6), fg=TEXT_DIM, bg=BG_CARD).pack(anchor="w")
-        self._gpu_curve_editor = FanCurveEditor(
-            gpu_col,
-            color=ACCENT3,
-            points=curves["gpu"],
-            on_change=lambda pts: self._on_curve_change("gpu", pts),
+        slider_col = tk.Frame(body, bg=BG_CARD)
+        slider_col.pack(side="left", fill="x", expand=True)
+
+        self._offset_scale = tk.Scale(
+            slider_col,
+            from_=self._FAN_OFFSET_MIN,
+            to=self._FAN_OFFSET_MAX,
+            orient="horizontal",
+            showvalue=False,
+            resolution=5,
+            sliderlength=18,
+            troughcolor=BG_PANEL,
+            highlightthickness=0,
+            bd=0,
+            bg=BG_CARD,
+            fg=TEXT,
+            activebackground=ACCENT3,
+            variable=self._fan_offset_var,
+            command=self._on_offset_preview,
         )
-        self._gpu_curve_editor.pack(pady=(4, 0))
+        self._offset_scale.pack(fill="x")
+
+        marks = tk.Frame(slider_col, bg=BG_CARD)
+        marks.pack(fill="x")
+        tk.Label(marks, text="0%", font=("Consolas", 7), fg=TEXT_DIM, bg=BG_CARD).pack(side="left")
+        tk.Label(marks, text="+25%", font=("Consolas", 7), fg=TEXT_DIM, bg=BG_CARD).pack(side="left", expand=True)
+        tk.Label(marks, text="+50%", font=("Consolas", 7), fg=TEXT_DIM, bg=BG_CARD).pack(side="right")
+
+        quick_row = tk.Frame(slider_col, bg=BG_CARD)
+        quick_row.pack(fill="x", pady=(8, 0))
+
+        for label, value in (("0%", 0), ("+25%", 25), ("+50%", 50)):
+            btn = tk.Label(
+                quick_row,
+                text=f"  {label}  ",
+                font=("Segoe UI", 9),
+                bg=BG_PANEL,
+                fg=TEXT_DIM,
+                cursor="hand2",
+                padx=6,
+                pady=5,
+            )
+            btn.pack(side="left", padx=(0, 8))
+            btn.bind("<Button-1>", lambda e, value=value: self._set_offset_slider(value))
 
         btn_row = tk.Frame(container, bg=BG_CARD, padx=16, pady=10)
         btn_row.pack(fill="x")
 
-        apply_btn = tk.Label(btn_row, text="  Apply Curve  ", font=("Segoe UI", 9, "bold"), bg="#a78bfa", fg="white", cursor="hand2", padx=6, pady=6)
-        apply_btn.pack(side="left")
-        apply_btn.bind("<Button-1>", lambda e: self._apply_custom_curve())
-
-        reset_btn = tk.Label(btn_row, text="  Reset Defaults  ", font=("Segoe UI", 9), bg=BG_PANEL, fg=TEXT_DIM, cursor="hand2", padx=6, pady=6)
-        reset_btn.pack(side="left", padx=(10, 0))
-        reset_btn.bind("<Button-1>", lambda e: self._reset_curves())
-
-        self._curve_status = tk.Label(
+        apply_btn = tk.Label(
             btn_row,
-            text="Firmware custom writes currently target the CPU curve path.",
-            font=("Segoe UI", 8),
-            fg=ACCENT3,
-            bg=BG_CARD,
+            text="  Apply Offset  ",
+            font=("Segoe UI", 9, "bold"),
+            bg=ACCENT3,
+            fg="white",
+            cursor="hand2",
+            padx=6,
+            pady=6,
         )
-        self._curve_status.pack(side="left", padx=(14, 0))
+        apply_btn.pack(side="left")
+        apply_btn.bind("<Button-1>", lambda e: self._apply_fan_offset())
 
-        container.pack_forget()
+        read_btn = tk.Label(
+            btn_row,
+            text="  Read Current  ",
+            font=("Segoe UI", 9),
+            bg=BG_PANEL,
+            fg=TEXT_DIM,
+            cursor="hand2",
+            padx=6,
+            pady=6,
+        )
+        read_btn.pack(side="left", padx=(10, 0))
+        read_btn.bind("<Button-1>", lambda e: self._refresh_fan_offset())
 
-    def _on_curve_change(self, fan: str, pts):
-        self._fan_curves[fan] = list(pts)
-        save_fan_curves(self._fan_curves)
+        self._offset_status = tk.Label(btn_row, text="", font=("Segoe UI", 8), fg=TEXT_DIM, bg=BG_CARD)
+        self._offset_status.pack(side="left", padx=(14, 0))
 
-    def _apply_custom_curve(self):
         try:
-            cpu = self._fan_curves["cpu"]
-            t1, d1 = cpu[0]
-            t2, d2 = cpu[1]
-            t3, d3 = cpu[2]
-            keyboard.fan_set_custom(t1, d1, t2, d2, t3, d3)
-            applied_mode = keyboard.fan_get_mode()
-            if hasattr(self, "_curve_status"):
-                if applied_mode == keyboard.FAN_CUSTOM:
-                    self._curve_status.config(
-                        text="CPU curve applied. GPU custom fan writes are not exposed by the current DLL wrapper.",
-                        fg=ACCENT3,
-                    )
-                else:
-                    self._curve_status.config(
-                        text=f"Curve write sent, but firmware mode stayed at {applied_mode}.",
-                        fg="#f87171",
-                    )
+            supported = keyboard.get_capabilities().get("SupportFanOffset", True)
+        except Exception as exc:
+            supported = True
+            print(f"[FAN_OFFSET] Capability read failed: {exc}")
+
+        if not supported:
+            self._offset_scale.config(state="disabled")
+            apply_btn.config(bg="#4b5563", fg=TEXT_DIM, cursor="")
+            read_btn.config(cursor="")
+            self._offset_status.config(text="This firmware does not expose fan offset support.", fg="#f87171")
+            return
+
+        self._refresh_fan_offset()
+
+    def _on_offset_preview(self, value):
+        self._update_offset_label(int(float(value)))
+
+    def _update_offset_label(self, value):
+        if hasattr(self, "_offset_value_label"):
+            self._offset_value_label.config(text=f"+{int(value)}%")
+
+    def _set_offset_slider(self, value):
+        value = int(round(_clamp(value, self._FAN_OFFSET_MIN, self._FAN_OFFSET_MAX) / 5.0) * 5)
+        self._fan_offset_var.set(value)
+        if hasattr(self, "_offset_scale"):
+            self._offset_scale.set(value)
+        self._update_offset_label(value)
+
+    def _normalize_offset(self, raw):
+        value = int(raw) & 0xFF
+        return int(round(_clamp(value, self._FAN_OFFSET_MIN, self._FAN_OFFSET_MAX) / 5.0) * 5)
+
+    def _refresh_fan_offset(self):
+        try:
+            offset = self._normalize_offset(keyboard.fan_get_offset())
+            self._set_offset_slider(offset)
+            if hasattr(self, "_offset_status"):
+                self._offset_status.config(text=f"Current firmware offset is +{offset}%.", fg=TEXT_DIM)
+        except Exception as exc:
+            print(f"[FAN_OFFSET] Read failed: {exc}")
+            if hasattr(self, "_offset_status"):
+                self._offset_status.config(text=f"Read failed: {exc}", fg="#f87171")
+
+    def _apply_fan_offset(self):
+        offset = int(round(_clamp(self._fan_offset_var.get(), self._FAN_OFFSET_MIN, self._FAN_OFFSET_MAX) / 5.0) * 5)
+        try:
+            keyboard.fan_set_offset(offset)
+            readback = self._normalize_offset(keyboard.fan_get_offset())
+            self._set_offset_slider(readback)
+            if hasattr(self, "_offset_status"):
+                self._offset_status.config(text=f"Fan offset applied: +{readback}%.", fg=ACCENT3)
                 self.root.after(
                     3000,
-                    lambda: self._curve_status.config(text="") if hasattr(self, "_curve_status") else None,
+                    lambda: self._offset_status.config(text=f"Current firmware offset is +{readback}%.", fg=TEXT_DIM)
+                    if hasattr(self, "_offset_status") else None,
                 )
-            print(f"[FAN_CURVE] Applied CPU curve: {cpu}")
-        except Exception as e:
-            print(f"[FAN_CURVE] Apply failed: {e}")
-            if hasattr(self, "_curve_status"):
-                self._curve_status.config(text=f"Error: {e}", fg="#f87171")
-
-    def _reset_curves(self):
-        self._fan_curves = {
-            "cpu": list(DEFAULT_CPU_CURVE),
-            "gpu": list(DEFAULT_GPU_CURVE),
-        }
-        save_fan_curves(self._fan_curves)
-        if hasattr(self, "_cpu_curve_editor"):
-            self._cpu_curve_editor.set_points(DEFAULT_CPU_CURVE)
-        if hasattr(self, "_gpu_curve_editor"):
-            self._gpu_curve_editor.set_points(DEFAULT_GPU_CURVE)
-        if hasattr(self, "_curve_status"):
-            self._curve_status.config(text="Reset to defaults", fg=TEXT_DIM)
-            self.root.after(2000, lambda: self._curve_status.config(text="") if hasattr(self, "_curve_status") else None)
+            print(f"[FAN_OFFSET] Applied offset +{offset}%, read back +{readback}%")
+        except Exception as exc:
+            print(f"[FAN_OFFSET] Apply failed: {exc}")
+            if hasattr(self, "_offset_status"):
+                self._offset_status.config(text=f"Apply failed: {exc}", fg="#f87171")

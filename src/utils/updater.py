@@ -26,7 +26,7 @@ _SETTINGS = Path.home() / "Documents" / "ControlCenter" / "settings.json"
 
 # ── LOCAL VERSION (HARDCODED) ────────────────────────────────────────────────
 
-LOCAL_VERSION: float = 1.04
+LOCAL_VERSION: float = 1.1
 
 # ── Settings helpers (only for last check) ───────────────────────────────────
 

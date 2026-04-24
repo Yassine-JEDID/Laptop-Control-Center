@@ -8,6 +8,7 @@ ScreenSampler: hue histogram, normalize before average, peak=255 guaranteed.
 """
 
 import math
+import os
 import time
 import random
 import threading
@@ -202,20 +203,54 @@ class ScreenSampler:
     LERP      = 0.20
     THRESHOLD = 10
     INTERVAL  = 0.025
-    SWEEP_PERIOD = 4.0
+    SWEEP_APERTURE_HEIGHT_RATIO = 0.80
+    SWEEP_APERTURE_WIDTH_RATIO = 0.125
+    SWEEP_GRID_WIDTH = 16
+    SWEEP_GRID_HEIGHT = 16
+    SWEEP_GRID_SHIFT = 8
     SAMPLE_STEP_SYNC = 12
     SAMPLE_STEP_SWEEP = 16
+    ENABLE_DXCAM_SWEEP = os.environ.get("LCC_ENABLE_DXCAM_SWEEP", "").strip() == "1"
 
-    def __init__(self, root_or_callback=None, callback=None, mode="screen_sync"):
+    def __init__(self, root_or_callback=None, callback=None, mode="screen_sync", speed=2.0):
         if callback is None:
             self._callback = root_or_callback
         else:
             self._callback = callback
         self.mode = mode
+        self.speed = speed
         self._running = False
         self._thread  = None
         self._smooth  = None
         self._last    = (-1, -1, -1)
+        self._sweep_region_width = None
+        self._sweep_region_height = None
+        self._last_sweep_left = None
+        self._last_sweep_color = None
+        self._dxcam = None
+
+    def _sweep_period(self):
+        return 2.0 / max(0.1, float(self.speed))
+
+    @staticmethod
+    def _nearest_power_of_two(value, minimum=32, maximum=None):
+        value = max(int(value), int(minimum))
+        if maximum is not None:
+            value = min(value, int(maximum))
+
+        lower = 1
+        while (lower << 1) <= value:
+            lower <<= 1
+        upper = lower << 1
+
+        if maximum is not None:
+            upper = min(upper, int(maximum))
+        if upper < minimum:
+            upper = int(minimum)
+
+        if abs(value - lower) <= abs(upper - value):
+            return max(lower, int(minimum))
+        return max(upper, int(minimum))
 
     def start(self):
         self._running = True
@@ -234,12 +269,34 @@ class ScreenSampler:
         sct = mss.mss()
         mon = sct.monitors[1]
         W, H = mon["width"], mon["height"]
+        self._sweep_region_width = self._nearest_power_of_two(
+            int(W * self.SWEEP_APERTURE_WIDTH_RATIO),
+            minimum=32,
+            maximum=W,
+        )
+        self._sweep_region_height = min(max(64, int(H * self.SWEEP_APERTURE_HEIGHT_RATIO)), H)
+        self._dxcam = self._init_dxcam() if (self.mode == "screen_sweep" and self.ENABLE_DXCAM_SWEEP) else None
 
         while self._running:
             try:
                 region = self._build_region(mon, W, H, time.perf_counter())
-                shot = sct.grab(region)
-                result = self._process(bytes(shot.raw), shot.width, shot.height, self.mode)
+                if self.mode == "screen_sweep" and self._can_reuse_sweep(region):
+                    result = self._last_sweep_color
+                else:
+                    if self.mode == "screen_sweep" and self._dxcam is not None:
+                        frame = self._dxcam.grab(region=(
+                            region["left"],
+                            region["top"],
+                            region["left"] + region["width"],
+                            region["top"] + region["height"],
+                        ))
+                        result = self._process_sweep_frame(frame)
+                    else:
+                        shot = sct.grab(region)
+                        result = self._process(bytes(shot.raw), shot.width, shot.height, self.mode)
+                    if self.mode == "screen_sweep" and result is not None:
+                        self._last_sweep_left = region["left"]
+                        self._last_sweep_color = result
                 if result is not None:
                     self._publish(result)
             except Exception:
@@ -249,6 +306,45 @@ class ScreenSampler:
 
         try: sct.close()
         except Exception: pass
+
+    @staticmethod
+    def _init_dxcam():
+        try:
+            import dxcam
+            return dxcam.create(output_color="RGB")
+        except Exception:
+            return None
+
+    def _can_reuse_sweep(self, region):
+        if self._last_sweep_color is None or self._last_sweep_left is None:
+            return False
+        column_width = max(1, region["width"] // self.SWEEP_GRID_WIDTH)
+        return abs(region["left"] - self._last_sweep_left) < column_width
+
+    @classmethod
+    def _process_sweep_frame(cls, frame):
+        if frame is None:
+            return None
+
+        import numpy as np
+
+        h, w = frame.shape[:2]
+        ys = np.linspace(0, h - 1, cls.SWEEP_GRID_HEIGHT, dtype=np.int32)
+        xs = np.linspace(0, w - 1, cls.SWEEP_GRID_WIDTH, dtype=np.int32)
+        s = frame[np.ix_(ys, xs)][:, :, :3]
+        r = int(np.sum(s[:, :, 0], dtype=np.int32)) >> cls.SWEEP_GRID_SHIFT
+        g = int(np.sum(s[:, :, 1], dtype=np.int32)) >> cls.SWEEP_GRID_SHIFT
+        b = int(np.sum(s[:, :, 2], dtype=np.int32)) >> cls.SWEEP_GRID_SHIFT
+        peak = max(r, g, b)
+        if peak <= 0:
+            return 255, 255, 255
+
+        scale = 255.0 / peak
+        return (
+            min(255, int(r * scale)),
+            min(255, int(g * scale)),
+            min(255, int(b * scale)),
+        )
 
     def _publish(self, color):
         tr, tg, tb = color
@@ -285,21 +381,40 @@ class ScreenSampler:
                 "height": height - 2 * my,
             }
 
-        side = max(64, int(height * 0.8))
-        side = min(side, width, height)
-        travel = max(0, width - side)
-        phase = (now / self.SWEEP_PERIOD) % 2.0
+        region_w = self._sweep_region_width or min(max(32, int(width * self.SWEEP_APERTURE_WIDTH_RATIO)), width)
+        region_h = self._sweep_region_height or min(max(64, int(height * self.SWEEP_APERTURE_HEIGHT_RATIO)), height)
+        travel = max(0, width - region_w)
+        phase = (now / self._sweep_period()) % 2.0
         sweep = phase if phase <= 1.0 else 2.0 - phase
         return {
             "left":   mon["left"] + int(travel * sweep),
-            "top":    mon["top"] + max(0, (height - side) // 2),
-            "width":  side,
-            "height": side,
+            "top":    mon["top"] + max(0, (height - region_h) // 2),
+            "width":  region_w,
+            "height": region_h,
         }
 
     @classmethod
     def _process(cls, raw, w, h, mode):
         import numpy as np
+
+        if mode == "screen_sweep":
+            img = np.frombuffer(raw, dtype=np.uint8).reshape((h, w, 4))
+            ys = np.linspace(0, h - 1, cls.SWEEP_GRID_HEIGHT, dtype=np.int32)
+            xs = np.linspace(0, w - 1, cls.SWEEP_GRID_WIDTH, dtype=np.int32)
+            s = img[np.ix_(ys, xs)][:, :, :3]
+            b = int(np.sum(s[:, :, 0], dtype=np.int32)) >> cls.SWEEP_GRID_SHIFT
+            g = int(np.sum(s[:, :, 1], dtype=np.int32)) >> cls.SWEEP_GRID_SHIFT
+            r = int(np.sum(s[:, :, 2], dtype=np.int32)) >> cls.SWEEP_GRID_SHIFT
+            peak = max(r, g, b)
+            if peak <= 0:
+                return 255, 255, 255
+
+            scale = 255.0 / peak
+            return (
+                min(255, int(r * scale)),
+                min(255, int(g * scale)),
+                min(255, int(b * scale)),
+            )
 
         step = cls.SAMPLE_STEP_SWEEP if mode == "screen_sweep" else cls.SAMPLE_STEP_SYNC
         img  = np.frombuffer(raw, dtype=np.uint8).reshape((h, w, 4))
@@ -311,6 +426,7 @@ class ScreenSampler:
         cmax = np.maximum(np.maximum(r_ch, g_ch), b_ch).astype(np.int16)
         cmin = np.minimum(np.minimum(r_ch, g_ch), b_ch).astype(np.int16)
         chroma = cmax - cmin
+
         mask = chroma > 30
 
         if np.count_nonzero(mask) < 10:
@@ -319,13 +435,26 @@ class ScreenSampler:
         r4 = (r_ch[mask] >> 4).astype(np.int32)
         g4 = (g_ch[mask] >> 4).astype(np.int32)
         b4 = (b_ch[mask] >> 4).astype(np.int32)
-        bins = (r4 << 8) | (g4 << 4) | b4
         weights = chroma[mask].astype(np.int32)
-        hist = np.bincount(bins, weights=weights, minlength=4096)
-        best = int(np.argmax(hist))
 
+        # Dominant-color path kept for easy restore:
+        # bins = (r4 << 8) | (g4 << 4) | b4
+        # hist = np.bincount(bins, weights=weights, minlength=4096)
+        # best = int(np.argmax(hist))
+        # r = ((best >> 8) & 0xF) * 17
+        # g = ((best >> 4) & 0xF) * 17
+        # b = (best & 0xF) * 17
+
+        r = int(np.average(r4, weights=weights) * 17)
+        g = int(np.average(g4, weights=weights) * 17)
+        b = int(np.average(b4, weights=weights) * 17)
+        peak = max(r, g, b)
+        if peak <= 0:
+            return 255, 255, 255
+
+        scale = 255.0 / peak
         return (
-            ((best >> 8) & 0xF) * 17,
-            ((best >> 4) & 0xF) * 17,
-            (best & 0xF) * 17,
+            min(255, int(r * scale)),
+            min(255, int(g * scale)),
+            min(255, int(b * scale)),
         )

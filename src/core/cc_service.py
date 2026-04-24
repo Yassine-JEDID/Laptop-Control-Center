@@ -61,6 +61,12 @@ HEARTBEAT_INTERVAL   = 5.0   # seconds between pings to worker
 HEARTBEAT_TIMEOUT    = 3     # missed pings before declaring worker dead
 
 
+def build_worker_command() -> list[str]:
+    if getattr(sys, "frozen", False) or hasattr(sys, "__compiled__"):
+        return [sys.executable, "--worker"]
+    return [sys.executable, WORKER_SCRIPT]
+
+
 # ── ServiceCore ───────────────────────────────────────────────────────────────
 
 class ServiceCore:
@@ -83,6 +89,8 @@ class ServiceCore:
         self._rgb_idle_state   = RGB_ACTIVE
         self._pre_idle_effect  = "static"
         self._on_ac            = None
+        self._power_monitor    = None
+        self._idle_monitor     = None
 
     # ── Lifecycle ─────────────────────────────────────────────────────────────
 
@@ -118,10 +126,10 @@ class ServiceCore:
         # Idle monitor
         self._idle_monitor = IdleMonitor(
             root=None,
-            idle_t1         = idle_cfg.get("idle_t1", 60),
-            idle_t2         = idle_cfg.get("idle_t2", 300),
+            idle_t1         = self._idle_cfg.get("idle_t1", 60),
+            idle_t2         = self._idle_cfg.get("idle_t2", 300),
             on_state_change = self._on_idle_state,
-            enabled         = idle_cfg.get("idle_rgb_enabled", True),
+            enabled         = self._idle_cfg.get("idle_rgb_enabled", True),
         )
         self._idle_monitor.start()
 
@@ -131,9 +139,16 @@ class ServiceCore:
         self._running = False
         if self._idle_monitor:
             self._idle_monitor.stop()
+        if self._ui_server:
+            self._ui_server.stop()
+        if self._hw_client:
+            self._hw_client.disconnect()
         if self._worker_proc:
-            try: self._worker_proc.terminate()
-            except Exception: pass
+            try:
+                self._worker_proc.terminate()
+                self._worker_proc.wait(timeout=3)
+            except Exception:
+                pass
         print("[SERVICE] Stopped")
 
     # ── Worker management ──────────────────────────────────────────────────────
@@ -142,7 +157,7 @@ class ServiceCore:
         """Spawn hardware_worker.py as a child process."""
         try:
             self._worker_proc = subprocess.Popen(
-                [sys.executable, WORKER_SCRIPT],
+                build_worker_command(),
                 creationflags=subprocess.CREATE_NO_WINDOW,
             )
             print(f"[SERVICE] Worker spawned (pid={self._worker_proc.pid})")

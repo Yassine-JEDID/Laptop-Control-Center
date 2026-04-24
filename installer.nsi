@@ -12,7 +12,7 @@ Unicode True
 
 ; ── Metadata ────────────────────────────────────────────────
 !define APP_NAME        "Control Center"
-!define APP_VERSION     "1.04"
+!define APP_VERSION     "1.1"
 !define APP_PUBLISHER   "YassineJEDID"
 !define APP_EXE         "ControlCenter.exe"
 !define INSTALL_DIR     "$PROGRAMFILES64\${APP_NAME}"
@@ -91,6 +91,11 @@ Section "!${APP_NAME} (required)" SecMain
   CreateShortcut  "$DESKTOP\${APP_NAME}.lnk" \
                   "$INSTDIR\${APP_EXE}" "" "$INSTDIR\${APP_EXE}" 0
 
+  nsExec::ExecToLog '"$INSTDIR\${APP_EXE}" --service --startup auto install'
+  nsExec::ExecToLog 'sc description ControlCenter "${APP_NAME} background hardware service"'
+  nsExec::ExecToLog 'sc failure ControlCenter reset=86400 actions=restart/5000/restart/5000/restart/10000'
+  nsExec::ExecToLog '"$INSTDIR\${APP_EXE}" --service start'
+
 SectionEnd
 
 ; ── Optional: start with Windows ────────────────────────────
@@ -105,51 +110,31 @@ SectionEnd
 
 Section "Add Windows Defender exclusion (recommended)" SecDefender
 
-  DetailPrint "Requesting user confirmation for Defender exclusion..."
-
-  ; Create temporary script
-  SetOutPath "$TEMP"
-  FileOpen $0 "$TEMP\defender_prompt.ps1" w
-
-  FileWrite $0 "$p = '$INSTDIR'$\r$\n"
-  FileWrite $0 "Write-Host ''$\r$\n"
-  FileWrite $0 "Write-Host '===============================' -ForegroundColor Yellow$\r$\n"
-  FileWrite $0 "Write-Host ' Windows Defender Exclusion' -ForegroundColor Yellow$\r$\n"
-  FileWrite $0 "Write-Host '===============================' -ForegroundColor Yellow$\r$\n"
-  FileWrite $0 "Write-Host ''$\r$\n"
-  FileWrite $0 "Write-Host 'The installer wants to add the following folder:'$\r$\n"
-  FileWrite $0 "Write-Host $p -ForegroundColor Cyan$\r$\n"
-  FileWrite $0 "Write-Host ''$\r$\n"
-  FileWrite $0 "$r = Read-Host 'Do you want to allow this? (Y/N)'$\r$\n"
-  FileWrite $0 "if ($r -eq 'Y' -or $r -eq 'y') {$\r$\n"
-  FileWrite $0 "  try { Add-MpPreference -ExclusionPath $p -ErrorAction Stop; Write-Host 'Done.' -ForegroundColor Green }$\r$\n"
-  FileWrite $0 "  catch { Write-Host 'Failed to add exclusion.' -ForegroundColor Red }$\r$\n"
-  FileWrite $0 "} else {$\r$\n"
-  FileWrite $0 "  Write-Host 'Skipped by user.' -ForegroundColor Yellow$\r$\n"
-  FileWrite $0 "}$\r$\n"
-  FileWrite $0 "Read-Host 'Press Enter to continue...'$\r$\n"
-
-  FileClose $0
-
-  ; Execute visibly
-  ExecWait '"powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$TEMP\defender_prompt.ps1"'
+  DetailPrint "Adding Windows Defender exclusions for the install folder and executables ..."
+  nsExec::ExecToLog \
+    'powershell.exe -NoProfile -ExecutionPolicy Bypass -Command \
+     "$ErrorActionPreference = ''Stop''; \
+      Add-MpPreference -ExclusionPath ''$INSTDIR''; \
+      Add-MpPreference -ExclusionProcess ''$INSTDIR\${APP_EXE}''"'
 
 SectionEnd
 
 ; ── Section descriptions (shown in components page tooltip) ─
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
   !insertmacro MUI_DESCRIPTION_TEXT ${SecMain}     \
-    "Installs ${APP_NAME} and creates shortcuts."
+    "Installs ${APP_NAME}, creates shortcuts, and installs the background service."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecStartup}  \
     "Automatically starts ${APP_NAME} when Windows boots, minimized to the system tray."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecDefender} \
-    "Tells Windows Defender to ignore the install folder. Recommended because the app is unsigned and may otherwise be quarantined."
+    "Adds Windows Defender exclusions for the install folder and both executables. Recommended because the app is unsigned and may otherwise be quarantined."
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 ; ── Uninstaller ─────────────────────────────────────────────
 Section "Uninstall"
 
   ExecWait 'taskkill /f /im "${APP_EXE}"'
+  nsExec::ExecToLog '"$INSTDIR\${APP_EXE}" --service stop'
+  nsExec::ExecToLog '"$INSTDIR\${APP_EXE}" --service remove'
 
   Delete "$INSTDIR\${APP_EXE}"
   Delete "$INSTDIR\Uninstall.exe"
@@ -168,9 +153,11 @@ Section "Uninstall"
     "${APP_NAME}"
 
   ; Remove Defender exclusion
-  DetailPrint "Removing Windows Defender exclusion ..."
+  DetailPrint "Removing Windows Defender exclusions ..."
   nsExec::ExecToLog \
     'powershell -NoProfile -ExecutionPolicy Bypass -Command \
-     "Remove-MpPreference -ExclusionPath ''$INSTDIR''"'
+     "$ErrorActionPreference = ''SilentlyContinue''; \
+      Remove-MpPreference -ExclusionPath ''$INSTDIR''; \
+      Remove-MpPreference -ExclusionProcess ''$INSTDIR\${APP_EXE}''"'
 
 SectionEnd

@@ -384,6 +384,8 @@ class KeyboardPageMixin:
         self._speed_lbl.config(text=f"{speed:.1f}×")
         t = _state.get("effect_thread")
         if t: t.speed = speed
+        st = _state.get("screen_thread")
+        if st: st.speed = speed
 
     def _activate_effect(self, key):
         _stop_all()
@@ -405,7 +407,8 @@ class KeyboardPageMixin:
             return
 
         if key in ("screen_sync", "screen_sweep"):
-            t = ScreenSampler(self.root, self._on_screen_color, mode=key)
+            speed = self._speed_var.get() if hasattr(self,"_speed_var") else 2.0
+            t = ScreenSampler(self.root, self._on_screen_color, mode=key, speed=speed)
             t.start()
             _state["screen_thread"] = t
         else:

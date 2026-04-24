@@ -9,6 +9,58 @@ import os
 os.environ.setdefault("PYTHON_JIT", "0")
 
 import ctypes
+import sys
+
+SERVICE_COMMANDS = {
+    "install",
+    "remove",
+    "start",
+    "stop",
+    "restart",
+    "debug",
+    "update",
+}
+
+
+def _should_run_service_mode(argv: list[str]) -> bool:
+    return "--worker" in argv or "--service" in argv or any(arg in SERVICE_COMMANDS for arg in argv[1:])
+
+
+def _run_service_mode(argv: list[str]):
+    import src.core.cc_service as cc_service
+    from src.core.hardware_worker import HardwareWorker
+
+    filtered_argv = [arg for arg in argv if arg != "--service"]
+
+    if "--worker" in filtered_argv:
+        HardwareWorker().start()
+        return
+
+    if cc_service.HAS_WIN32 and any(arg in SERVICE_COMMANDS for arg in filtered_argv[1:]):
+        import win32serviceutil
+
+        old_argv = sys.argv[:]
+        try:
+            sys.argv = filtered_argv
+            win32serviceutil.HandleCommandLine(cc_service.ControlCenterService)
+        finally:
+            sys.argv = old_argv
+        return
+
+    if cc_service.HAS_WIN32 and "--service" in argv:
+        import servicemanager
+
+        servicemanager.Initialize()
+        servicemanager.PrepareToHostSingle(cc_service.ControlCenterService)
+        servicemanager.StartServiceCtrlDispatcher()
+        return
+
+    cc_service.run_standalone()
+
+
+if _should_run_service_mode(sys.argv):
+    _run_service_mode(sys.argv)
+    sys.exit(0)
 
 _mutex = ctypes.windll.kernel32.CreateMutexW(None, False, "ControlCenter_SingleInstance")
 if ctypes.windll.kernel32.GetLastError() == 183:
@@ -16,7 +68,7 @@ if ctypes.windll.kernel32.GetLastError() == 183:
     if hwnd:
         ctypes.windll.user32.ShowWindow(hwnd, 9)
         ctypes.windll.user32.SetForegroundWindow(hwnd)
-    import sys; sys.exit(0)
+    sys.exit(0)
 
 try:
     ctypes.windll.ole32.CoInitializeEx(None, 0)
@@ -25,7 +77,6 @@ except Exception:
 
 import tkinter as tk
 import threading
-import sys
 import traceback
 import pystray
 from PIL import Image, ImageDraw

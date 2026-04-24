@@ -6,17 +6,19 @@ Taken verbatim from source. Page logic lives in window/ mixins.
 """
 
 import tkinter as tk
-import ctypes
 import math
 import traceback
 import os
 import sys
+
+import ctypes
 
 from src.core.dll_bridge import keyboard
 import src.core.dll_bridge as _dll_bridge
 from src.utils.profiles import (
     load_idle_settings,
     load_last_state,
+    load_power_mode,
     load_profiles,
     save_idle_settings,
     save_last_state,
@@ -135,7 +137,7 @@ class MainWindow(KeyboardPageMixin,
         self._update_battery_ui()
         if self._idle_cfg.get("battery_powersave", True):
             if on_ac:
-                keyboard.set_power_mode(keyboard.POWER_PERFORMANCE)
+                keyboard.set_power_mode(load_power_mode())
             else:
                 keyboard.set_power_mode(keyboard.POWER_SAVING)
         if self._active_page == "power":

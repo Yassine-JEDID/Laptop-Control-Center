@@ -201,6 +201,11 @@ class HardwareWorker:
                 kb.turn_off()
             kb.fan_set_mode(state.get("fan_mode", 0))
             kb.set_power_mode(state.get("power_mode", 2))
+            if state.get("battery_charge_enabled"):
+                kb.set_battery_charge_limit(
+                    state.get("battery_charge_lower", 50),
+                    state.get("battery_charge_upper", 70),
+                )
             kb.turn_sleep_timer_off()
         except Exception as e:
             print(f"[HW_WORKER] Restore failed: {e}")
@@ -240,12 +245,53 @@ class HardwareWorker:
                 ec_update(fan_mode=mode)
                 return {"ok": True}
 
+            elif cmd == "SET_FAN_OFFSET":
+                offset = int(msg["offset"])
+                if kb and kb.available:
+                    kb.fan_set_offset(offset)
+                ec_update(fan_offset=offset)
+                return {"ok": True}
+
+            elif cmd == "FAN_ANTIDUST":
+                if kb and kb.available:
+                    kb.fan_antidust()
+                return {"ok": True}
+
+            elif cmd == "SET_FAN_CUSTOM":
+                points = msg.get("points") or []
+                if len(points) != 3:
+                    return {"ok": False, "error": "Expected 3 fan-curve points"}
+                flat = []
+                for point in points:
+                    if not isinstance(point, (list, tuple)) or len(point) != 2:
+                        return {"ok": False, "error": "Invalid fan-curve point"}
+                    flat.extend((int(point[0]), int(point[1])))
+                if kb and kb.available:
+                    kb.fan_set_custom(*flat)
+                ec_update(fan_mode=kb.FAN_CUSTOM if kb else 6)
+                return {"ok": True}
+
             elif cmd == "SET_POWER":
                 mode = int(msg["mode"])
                 if kb and kb.available:
                     kb.set_power_mode(mode)
                 ec_update(power_mode=mode)
                 return {"ok": True}
+
+            elif cmd == "SET_BATTERY_CHARGE_LIMIT":
+                lower = int(msg["lower"])
+                upper = int(msg["upper"])
+                if not kb or not kb.available:
+                    return {"ok": False, "error": "Battery limiter unavailable"}
+
+                result = kb.set_battery_charge_limit(lower, upper)
+                ec_update(
+                    battery_charge_enabled=True,
+                    battery_charge_lower=int(result["lower"]),
+                    battery_charge_upper=int(result["upper"]),
+                    battery_charge_mode=result["mode"],
+                )
+                return {"ok": True, "data": result}
 
             elif cmd == "RGB_ON":
                 if kb and kb.available: kb.turn_on()
@@ -268,6 +314,12 @@ class HardwareWorker:
                 suppress = bool(msg.get("suppress", True))
                 if kb and kb.available:
                     kb.override_boot_effect(suppress)
+                return {"ok": True}
+
+            elif cmd == "SET_HW_MODE":
+                mode = int(msg["mode"])
+                if kb and kb.available:
+                    kb.set_hw_mode(mode)
                 return {"ok": True}
 
             elif cmd == "GET_FAN_STATUS":

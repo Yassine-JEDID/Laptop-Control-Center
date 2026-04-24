@@ -19,8 +19,13 @@ _DEFAULTS = {
     "brightness":  200,
     "effect":    "static",
     "fan_mode":     0,    # FAN_AUTO
+    "fan_offset":   0,
     "power_mode":   2,    # POWER_PERFORMANCE
     "rgb_on":    True,
+    "battery_charge_enabled": False,
+    "battery_charge_lower":   70,
+    "battery_charge_upper":   80,
+    "battery_charge_mode":    "custom",
 }
 
 
