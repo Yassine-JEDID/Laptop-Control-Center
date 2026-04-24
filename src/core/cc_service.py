@@ -64,7 +64,7 @@ HEARTBEAT_TIMEOUT    = 3     # missed pings before declaring worker dead
 def build_worker_command() -> list[str]:
     if getattr(sys, "frozen", False) or hasattr(sys, "__compiled__"):
         return [sys.executable, "--worker"]
-    return [sys.executable, WORKER_SCRIPT]
+    return [sys.executable, "-m", "src.core.hardware_worker"]
 
 
 # ── ServiceCore ───────────────────────────────────────────────────────────────

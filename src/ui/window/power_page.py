@@ -7,8 +7,12 @@ Mixin: Power page.
 import tkinter as tk
 
 from src.core.ec_state import load as load_ec_state, update as ec_update
-from src.core.dll_bridge import keyboard
-from src.utils.profiles import save_power_mode
+from src.core.hardware_api import keyboard
+from src.utils.profiles import (
+    load_battery_charge_settings,
+    save_battery_charge_settings,
+    save_power_mode,
+)
 
 from .constants import (BG, BG_CARD, BORDER, TEXT, TEXT_DIM, ACCENT, ACCENT3)
 
@@ -125,14 +129,14 @@ class PowerPageMixin:
             "max",
             "Maximum Battery Charge",
             "Keep charging to 100% capacity.",
-            lambda: self._apply_battery_charge_limit(95, 100),
+            lambda: self._apply_battery_charge_limit(95, 100, selected_mode="max"),
         )
         self._build_battery_mode_card(
             mode_panel,
             "recommended",
             "Recommended Battery Charge",
             "Charge below 70% and stop at 80%.",
-            lambda: self._apply_battery_charge_limit(70, 80),
+            lambda: self._apply_battery_charge_limit(70, 80, selected_mode="recommended"),
         )
         self._build_battery_mode_card(
             mode_panel,
@@ -201,17 +205,6 @@ class PowerPageMixin:
         sliders = tk.Frame(gauge_row, bg=BG_CARD)
         sliders.pack(side="left", fill="both", expand=True)
 
-        tk.Label(
-            sliders,
-            text="Drag the two handles on the scale to set the custom charge range.",
-            font=("Segoe UI", 10),
-            fg=TEXT,
-            bg=BG_CARD,
-            justify="left",
-            wraplength=250,
-            anchor="w",
-        ).pack(anchor="w", pady=(6, 10))
-
         self._lower_drag_lbl = tk.Label(
             sliders,
             text="Start charging below 70%",
@@ -231,30 +224,6 @@ class PowerPageMixin:
             anchor="w",
         )
         self._upper_drag_lbl.pack(anchor="w", pady=(0, 10))
-
-        tk.Label(
-            sliders,
-            text="Step size is 10%. Drag the left handle for the lower threshold and the right handle for the upper threshold.",
-            font=("Segoe UI", 9),
-            fg=TEXT_DIM,
-            bg=BG_CARD,
-            justify="left",
-            wraplength=250,
-            anchor="w",
-        ).pack(anchor="w")
-
-        apply_btn = tk.Label(
-            sliders,
-            text="  APPLY CUSTOM RANGE  ",
-            font=("Consolas", 10, "bold"),
-            bg=ACCENT3,
-            fg=BG,
-            cursor="hand2",
-            padx=6,
-            pady=8,
-        )
-        apply_btn.pack(anchor="w", pady=(18, 0))
-        apply_btn.bind("<Button-1>", lambda e: self._apply_custom_battery_charge_limit())
 
         self._battery_canvas = tk.Canvas(
             right,
@@ -298,10 +267,11 @@ class PowerPageMixin:
         )
         self._battery_pct_lbl.pack(fill="x", pady=(10, 0))
 
-        limit_state = load_ec_state()
+        limit_state = load_battery_charge_settings()
+        self._battery_saved_settings = dict(limit_state)
         lower = int(limit_state.get("battery_charge_lower", 50))
         upper = int(limit_state.get("battery_charge_upper", 70))
-        self._set_battery_limit_preview(lower, upper, limit_state.get("battery_charge_mode", "custom"))
+        self._set_battery_limit_preview(lower, upper, limit_state.get("battery_charge_mode", "recommended"))
         self._render_battery_status()
 
         try:
@@ -310,37 +280,43 @@ class PowerPageMixin:
             pass
 
     def _build_battery_mode_card(self, parent, key, title, desc, callback):
-        card = tk.Frame(parent, bg=BG_CARD, highlightthickness=1, highlightbackground=BORDER, padx=14, pady=12)
+        card = tk.Frame(
+            parent,
+            bg=BG_CARD,
+            highlightthickness=1,
+            highlightbackground=BORDER,
+            padx=14,
+            pady=12,
+            cursor="hand2",
+        )
         card.pack(fill="x", pady=5)
 
-        row = tk.Frame(card, bg=BG_CARD)
+        row = tk.Frame(card, bg=BG_CARD, cursor="hand2")
         row.pack(fill="x")
 
-        bullet = tk.Label(row, text="□", font=("Consolas", 11, "bold"), fg=TEXT_DIM, bg=BG_CARD)
+        bullet = tk.Label(row, text="□", font=("Consolas", 11, "bold"), fg=TEXT_DIM, bg=BG_CARD, cursor="hand2")
         bullet.pack(side="left", padx=(0, 10))
 
-        text_wrap = tk.Frame(row, bg=BG_CARD)
+        text_wrap = tk.Frame(row, bg=BG_CARD, cursor="hand2")
         text_wrap.pack(side="left", fill="both", expand=True)
 
         title_lbl = tk.Label(
             text_wrap, text=title, font=("Segoe UI", 11, "bold"),
-            fg=TEXT_DIM, bg=BG_CARD, anchor="w"
+            fg=TEXT_DIM, bg=BG_CARD, anchor="w", cursor="hand2"
         )
         title_lbl.pack(fill="x")
-        tk.Label(
+        desc_lbl = tk.Label(
             text_wrap, text=desc, font=("Segoe UI", 9),
-            fg=TEXT, bg=BG_CARD, anchor="w", justify="left"
-        ).pack(fill="x", pady=(4, 0))
+            fg=TEXT, bg=BG_CARD, anchor="w", justify="left", cursor="hand2"
+        )
+        desc_lbl.pack(fill="x", pady=(4, 0))
 
         self._battery_mode_cards[key] = (card, bullet)
         self._battery_mode_title[key] = title_lbl
 
-        def _bind(widget):
-            widget.bind("<Button-1>", lambda e: callback())
-            for child in widget.winfo_children():
-                _bind(child)
-
-        _bind(card)
+        clickable = [card, row, bullet, text_wrap, title_lbl, desc_lbl]
+        for widget in clickable:
+            widget.bind("<Button-1>", lambda e, cb=callback: cb(), add="+")
 
     def _build_big_value_block(self, parent, label, value):
         wrap = tk.Frame(parent, bg=BG_CARD)
@@ -385,7 +361,7 @@ class PowerPageMixin:
             fill_color = TEXT_DIM
         else:
             title = "Plugged in" if on_ac else "On battery"
-            detail = "External power connected" if on_ac else "Running on battery power"
+            detail = "" if on_ac else "Running on battery power"
             pct_text = f"{pct}%"
             if pct <= 20:
                 fill_color = "#f87171"
@@ -502,7 +478,10 @@ class PowerPageMixin:
         self._update_battery_limit_from_point(event.x, event.y)
 
     def _on_battery_gauge_release(self, event):
+        had_drag_target = self._battery_drag_target is not None
         self._battery_drag_target = None
+        if had_drag_target:
+            self._apply_custom_battery_charge_limit()
 
     def _update_battery_limit_from_point(self, x, y):
         value = self._point_to_battery_value(x, y)
@@ -540,7 +519,7 @@ class PowerPageMixin:
             title = "Maximum Battery Charge"
             hint = "Keep the battery available for long unplugged sessions."
             selected = "max"
-        elif lower == 70 and upper == 80:
+        elif mode == "recommended":
             title = "Recommended Battery Charge"
             hint = "Balanced range for keeping the battery healthier over time."
             selected = "recommended"
@@ -568,9 +547,10 @@ class PowerPageMixin:
             self._battery_mode_title[key].config(fg=ACCENT3 if active else TEXT_DIM)
 
     def _select_custom_battery_mode(self):
+        saved = getattr(self, "_battery_saved_settings", {})
         self._set_battery_limit_preview(
-            self._battery_limit_lower.get(),
-            self._battery_limit_upper.get(),
+            int(saved.get("battery_charge_custom_lower", self._battery_limit_lower.get())),
+            int(saved.get("battery_charge_custom_upper", self._battery_limit_upper.get())),
             "custom",
         )
 
@@ -598,9 +578,10 @@ class PowerPageMixin:
         self._apply_battery_charge_limit(
             self._battery_limit_lower.get(),
             self._battery_limit_upper.get(),
+            selected_mode="custom",
         )
 
-    def _apply_battery_charge_limit(self, lower, upper):
+    def _apply_battery_charge_limit(self, lower, upper, selected_mode=None):
         try:
             result = keyboard.set_battery_charge_limit(lower, upper)
             if isinstance(result, dict) and int(result.get("result", 0)) < 0:
@@ -611,6 +592,8 @@ class PowerPageMixin:
             lower = int(result.get("lower", lower)) if isinstance(result, dict) else int(lower)
             upper = int(result.get("upper", upper)) if isinstance(result, dict) else int(upper)
             mode = result.get("mode", "custom") if isinstance(result, dict) else "custom"
+            if selected_mode is not None:
+                mode = selected_mode
 
             ec_update(
                 battery_charge_enabled=True,
@@ -618,6 +601,17 @@ class PowerPageMixin:
                 battery_charge_upper=upper,
                 battery_charge_mode=mode,
             )
+            settings_update = {
+                "battery_charge_enabled": True,
+                "battery_charge_lower": lower,
+                "battery_charge_upper": upper,
+                "battery_charge_mode": mode,
+            }
+            if mode == "custom":
+                settings_update["battery_charge_custom_lower"] = lower
+                settings_update["battery_charge_custom_upper"] = upper
+            save_battery_charge_settings(settings_update)
+            self._battery_saved_settings = load_battery_charge_settings()
             self._set_battery_limit_preview(lower, upper, mode)
         except Exception as exc:
             self._battery_limit_status_lbl.config(text="Failed to apply battery limiter")

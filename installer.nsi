@@ -91,10 +91,10 @@ Section "!${APP_NAME} (required)" SecMain
   CreateShortcut  "$DESKTOP\${APP_NAME}.lnk" \
                   "$INSTDIR\${APP_EXE}" "" "$INSTDIR\${APP_EXE}" 0
 
-  nsExec::ExecToLog '"$INSTDIR\${APP_EXE}" --service --startup auto install'
+  nsExec::ExecToLog 'sc create ControlCenter binPath= "\"$INSTDIR\${APP_EXE}\" --service" start= auto DisplayName= "Gigabyte Control Center"'
   nsExec::ExecToLog 'sc description ControlCenter "${APP_NAME} background hardware service"'
   nsExec::ExecToLog 'sc failure ControlCenter reset=86400 actions=restart/5000/restart/5000/restart/10000'
-  nsExec::ExecToLog '"$INSTDIR\${APP_EXE}" --service start'
+  nsExec::ExecToLog 'sc start ControlCenter'
 
 SectionEnd
 
@@ -113,7 +113,7 @@ Section "Add Windows Defender exclusion (recommended)" SecDefender
   DetailPrint "Adding Windows Defender exclusions for the install folder and executables ..."
   nsExec::ExecToLog \
     'powershell.exe -NoProfile -ExecutionPolicy Bypass -Command \
-     "$ErrorActionPreference = ''Stop''; \
+     "$$ErrorActionPreference = ''Stop''; \
       Add-MpPreference -ExclusionPath ''$INSTDIR''; \
       Add-MpPreference -ExclusionProcess ''$INSTDIR\${APP_EXE}''"'
 
@@ -133,8 +133,8 @@ SectionEnd
 Section "Uninstall"
 
   ExecWait 'taskkill /f /im "${APP_EXE}"'
-  nsExec::ExecToLog '"$INSTDIR\${APP_EXE}" --service stop'
-  nsExec::ExecToLog '"$INSTDIR\${APP_EXE}" --service remove'
+  nsExec::ExecToLog 'sc stop ControlCenter'
+  nsExec::ExecToLog 'sc delete ControlCenter'
 
   Delete "$INSTDIR\${APP_EXE}"
   Delete "$INSTDIR\Uninstall.exe"
@@ -156,7 +156,7 @@ Section "Uninstall"
   DetailPrint "Removing Windows Defender exclusions ..."
   nsExec::ExecToLog \
     'powershell -NoProfile -ExecutionPolicy Bypass -Command \
-     "$ErrorActionPreference = ''SilentlyContinue''; \
+     "$$ErrorActionPreference = ''SilentlyContinue''; \
       Remove-MpPreference -ExclusionPath ''$INSTDIR''; \
       Remove-MpPreference -ExclusionProcess ''$INSTDIR\${APP_EXE}''"'
 

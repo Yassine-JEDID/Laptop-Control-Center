@@ -7,7 +7,7 @@ Mixin: Settings page. Taken verbatim from main_window.py.
 import ctypes
 import tkinter as tk
 
-from src.core.dll_bridge import keyboard
+from src.core.hardware_api import keyboard
 from src.utils.profiles import save_idle_settings
 
 from .constants import (BG, BG_CARD, BG_PANEL, BORDER,

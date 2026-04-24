@@ -24,12 +24,6 @@ try:
 except Exception:
     pass
 
-_BASE = os.path.dirname(
-    os.path.abspath(
-        sys.executable if getattr(sys, "frozen", False) or hasattr(sys, "__compiled__") else __file__
-    )
-)
-DLL_PATH = os.path.join(_BASE, "InsydeDCHU.dll")
 _BV = "afc286bff4914dd32f123df5ebebde87"  # build variant tag
 
 _main_thread_id = threading.main_thread().ident
@@ -37,8 +31,38 @@ _tk_root = None   # set by main_window after tk.Tk() is created
 _dll_lock = threading.Lock()  # serialise ALL DLL calls, reads and writes
 
 
+def set_tk_root(root):
+    global _tk_root
+    _tk_root = root
+
+
 def _ptr(arr):
     return ctypes.cast(arr, ctypes.POINTER(ctypes.c_ubyte))
+
+
+def _candidate_paths():
+    seen = set()
+    frozen = getattr(sys, "frozen", False) or hasattr(sys, "__compiled__")
+    bases = []
+    if hasattr(sys, "_MEIPASS"):
+        bases.append(sys._MEIPASS)
+    bases.append(os.path.dirname(os.path.abspath(sys.executable)))
+    if not frozen:
+        bases.append(os.path.dirname(os.path.abspath(__file__)))
+    bases.append(os.getcwd())
+    for base in bases:
+        path = os.path.join(base, "InsydeDCHU.dll")
+        norm = os.path.normcase(os.path.abspath(path))
+        if norm not in seen:
+            seen.add(norm)
+            yield path
+
+
+def _resolve_dll_path():
+    for path in _candidate_paths():
+        if os.path.exists(path):
+            return path
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "InsydeDCHU.dll")
 
 
 class KeyboardDLL:
@@ -50,7 +74,8 @@ class KeyboardDLL:
 
     def _load(self):
         try:
-            self.dll = ctypes.WinDLL(DLL_PATH)
+            dll_path = _resolve_dll_path()
+            self.dll = ctypes.WinDLL(dll_path)
             self.dll.SetDCHU_Data.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_ubyte), ctypes.c_int]
             self.dll.SetDCHU_Data.restype = ctypes.c_int
             self.dll.SetDCHU_DataEx.argtypes = [
@@ -73,10 +98,10 @@ class KeyboardDLL:
             self.dll.ReadAppSettings.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_ubyte)]
             self.dll.ReadAppSettings.restype = ctypes.c_int
             self.available = True
-            print("[OK] InsydeDCHU.dll loaded")
+            print(f"[OK] InsydeDCHU.dll loaded from {dll_path}")
         except Exception as e:
             print(f"[DEMO] DLL not loaded: {e}")
-            print(f"[DEMO] Looked for DLL at: {DLL_PATH}")
+            print(f"[DEMO] Candidate DLL paths: {list(_candidate_paths())}")
 
     def _on_main_thread(self):
         return threading.current_thread().ident == _main_thread_id
@@ -167,15 +192,19 @@ class KeyboardDLL:
         result = -1
         if self.available:
             with _dll_lock:
+                out_a = (ctypes.c_ubyte * 256)()
+                out_b = (ctypes.c_ubyte * 256)()
+                out_len = ctypes.c_int(0)
+                out_status = ctypes.c_int(0)
                 result = self.dll.SetDCHU_DataEx(
                     4,
                     _ptr(buf),
                     256,
-                    None,
-                    None,
-                    0,
-                    None,
-                    None,
+                    ctypes.byref(out_a),
+                    ctypes.byref(out_b),
+                    256,
+                    ctypes.byref(out_len),
+                    ctypes.byref(out_status),
                 )
                 if result >= 0 and not is_max_mode:
                     mode = ctypes.c_ubyte(0x01)
@@ -329,6 +358,3 @@ class KeyboardDLL:
             "SupportAntiDust": bool(wmi122 & 128),
             "SupportFanOffset": not bool(wmi122 & 1024),
         }
-
-
-keyboard = KeyboardDLL()

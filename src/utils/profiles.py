@@ -32,6 +32,15 @@ _DEFAULT_IDLE = {
     "battery_powersave": True,  # auto power-save when on battery
 }
 
+_DEFAULT_BATTERY = {
+    "battery_charge_enabled": False,
+    "battery_charge_lower":   70,
+    "battery_charge_upper":   80,
+    "battery_charge_mode":    "recommended",
+    "battery_charge_custom_lower": 70,
+    "battery_charge_custom_upper": 80,
+}
+
 
 def _ensure_folder():
     _FOLDER.mkdir(parents=True, exist_ok=True)
@@ -148,6 +157,46 @@ def load_idle_settings() -> dict:
 def save_idle_settings(settings: dict):
     data = _read_settings()
     for k in _DEFAULT_IDLE:
+        if k in settings:
+            data[k] = settings[k]
+    _write_settings(data)
+
+
+def load_battery_charge_settings() -> dict:
+    out = dict(_DEFAULT_BATTERY)
+    data = _read_settings()
+
+    enabled = data.get("battery_charge_enabled")
+    lower = data.get("battery_charge_lower")
+    upper = data.get("battery_charge_upper")
+    mode = data.get("battery_charge_mode")
+    custom_lower = data.get("battery_charge_custom_lower")
+    custom_upper = data.get("battery_charge_custom_upper")
+
+    if isinstance(enabled, bool):
+        out["battery_charge_enabled"] = enabled
+    if isinstance(lower, int) and 0 <= lower <= 100:
+        out["battery_charge_lower"] = lower
+    if isinstance(upper, int) and 0 <= upper <= 100:
+        out["battery_charge_upper"] = upper
+    if isinstance(mode, str) and mode in {"max", "recommended", "custom"}:
+        out["battery_charge_mode"] = mode
+    if isinstance(custom_lower, int) and 0 <= custom_lower <= 100:
+        out["battery_charge_custom_lower"] = custom_lower
+    if isinstance(custom_upper, int) and 0 <= custom_upper <= 100:
+        out["battery_charge_custom_upper"] = custom_upper
+
+    if out["battery_charge_upper"] <= out["battery_charge_lower"]:
+        out["battery_charge_upper"] = min(100, out["battery_charge_lower"] + 10)
+    if out["battery_charge_custom_upper"] <= out["battery_charge_custom_lower"]:
+        out["battery_charge_custom_upper"] = min(100, out["battery_charge_custom_lower"] + 10)
+
+    return out
+
+
+def save_battery_charge_settings(settings: dict):
+    data = _read_settings()
+    for k in _DEFAULT_BATTERY:
         if k in settings:
             data[k] = settings[k]
     _write_settings(data)

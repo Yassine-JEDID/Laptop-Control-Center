@@ -12,9 +12,9 @@ import traceback
 import os
 import sys
 
-from src.core.dll_bridge    import keyboard
+from src.core.hardware_api  import keyboard
 import src.core.dll_bridge as _dll_bridge
-from src.utils.profiles      import load_profiles, load_last_state, save_last_state, load_idle_settings, save_idle_settings
+from src.utils.profiles      import load_profiles, load_last_state, save_last_state, load_idle_settings, save_idle_settings, load_power_mode
 
 from src.ui.window.constants   import (BG, BG_PANEL, BG_CARD, BG_HOVER,
                                  ACCENT, ACCENT2, TEXT, TEXT_DIM,
@@ -33,7 +33,7 @@ class MainWindow(KeyboardPageMixin,
 
     def __init__(self, root: tk.Tk):
         self.root = root
-        _dll_bridge._tk_root = root
+        _dll_bridge.set_tk_root(root)
         _state["profiles"] = load_profiles()
         self._save_timer   = None
         self._active_page  = None
@@ -79,7 +79,7 @@ class MainWindow(KeyboardPageMixin,
         self.root.after(400, self._restore_brightness)
 
         # ── start monitors ────────────────────────────────────────────────────
-        from power_monitor import PowerMonitor, IdleMonitor
+        from src.utils.power_monitor import PowerMonitor, IdleMonitor
 
         self._power_monitor = PowerMonitor(
             root,
@@ -129,7 +129,7 @@ class MainWindow(KeyboardPageMixin,
         self._update_battery_ui()
         if self._idle_cfg.get("battery_powersave", True):
             if on_ac:
-                keyboard.set_power_mode(keyboard.POWER_PERFORMANCE)
+                keyboard.set_power_mode(load_power_mode())
             else:
                 keyboard.set_power_mode(keyboard.POWER_SAVING)
         if self._active_page == "power":
@@ -149,14 +149,19 @@ class MainWindow(KeyboardPageMixin,
         on_ac = self._on_ac
         if pct is None:
             self._batt_lbl.config(text="🔋 —")
-            return
-        icon = "🔌" if on_ac else ("🔋" if pct > 20 else "🪫")
-        self._batt_lbl.config(text=f"{icon} {pct}%")
+        else:
+            icon = "🔌" if on_ac else ("🔋" if pct > 20 else "🪫")
+            self._batt_lbl.config(text=f"{icon} {pct}%")
+        if hasattr(self, "_render_battery_status"):
+            try:
+                self._render_battery_status()
+            except Exception:
+                pass
 
     # ── RGB idle state machine ────────────────────────────────────────────────
 
     def _on_rgb_idle_state(self, new_state: str):
-        from power_monitor import RGB_ACTIVE, RGB_IDLE, RGB_SLEEP
+        from src.utils.power_monitor import RGB_ACTIVE, RGB_IDLE, RGB_SLEEP
         if new_state == self._rgb_idle_state:
             return
         prev = self._rgb_idle_state
@@ -169,7 +174,7 @@ class MainWindow(KeyboardPageMixin,
                 self._pre_idle_effect = _state.get("active_effect", "static")
             _stop_all()
             r, g, b = _state["color"]
-            from threads import EffectThread
+            from src.utils.threads import EffectThread
             t = EffectThread("breathing", (r, g, b), 0.5,
                              lambda rv, gv, bv: self._idle_callback(rv, gv, bv))
             t.start(self.root)
@@ -295,7 +300,7 @@ class MainWindow(KeyboardPageMixin,
     # ── Hotkeys & save ────────────────────────────────────────────────────────
 
     def _bind_shortcuts(self):
-        from hotkeys import HotkeyManager
+        from src.utils.hotkeys import HotkeyManager
         self._hotkeys = HotkeyManager(
             on_effect=      lambda e: self.root.after(0, lambda e=e: self._activate_effect(e)),
             on_brightness=  lambda d: self.root.after(0, lambda d=d: self._brightness_delta(d)),

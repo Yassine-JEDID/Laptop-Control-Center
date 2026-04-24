@@ -8,7 +8,8 @@ import concurrent.futures
 import math
 import tkinter as tk
 
-from src.core.dll_bridge import keyboard
+from src.core.ec_state import load as load_ec_state, update as ec_update
+from src.core.hardware_api import keyboard
 from src.utils.monitor import get_cpu_usage, get_gpu_name, get_cpu_name, get_gpu_stats
 from src.utils.profiles import load_limits
 
@@ -382,6 +383,7 @@ class FanPageMixin:
     def _build_offset_panel(self, parent):
         container = tk.Frame(parent, bg=BG_CARD, highlightthickness=1, highlightbackground=BORDER)
         container.pack(fill="x")
+        self._fan_offset_last_applied = None
 
         header = tk.Frame(container, bg=BG_CARD, padx=16, pady=10)
         header.pack(fill="x")
@@ -429,6 +431,7 @@ class FanPageMixin:
             command=self._on_offset_preview,
         )
         self._offset_scale.pack(fill="x")
+        self._offset_scale.bind("<ButtonRelease-1>", lambda e: self._apply_fan_offset())
 
         marks = tk.Frame(slider_col, bg=BG_CARD)
         marks.pack(fill="x")
@@ -451,23 +454,10 @@ class FanPageMixin:
                 pady=5,
             )
             btn.pack(side="left", padx=(0, 8))
-            btn.bind("<Button-1>", lambda e, value=value: self._set_offset_slider(value))
+            btn.bind("<Button-1>", lambda e, value=value: self._set_offset_and_apply(value))
 
         btn_row = tk.Frame(container, bg=BG_CARD, padx=16, pady=10)
         btn_row.pack(fill="x")
-
-        apply_btn = tk.Label(
-            btn_row,
-            text="  Apply Offset  ",
-            font=("Segoe UI", 9, "bold"),
-            bg=ACCENT3,
-            fg="white",
-            cursor="hand2",
-            padx=6,
-            pady=6,
-        )
-        apply_btn.pack(side="left")
-        apply_btn.bind("<Button-1>", lambda e: self._apply_fan_offset())
 
         read_btn = tk.Label(
             btn_row,
@@ -514,6 +504,10 @@ class FanPageMixin:
             self._offset_scale.set(value)
         self._update_offset_label(value)
 
+    def _set_offset_and_apply(self, value):
+        self._set_offset_slider(value)
+        self._apply_fan_offset()
+
     def _normalize_offset(self, raw):
         value = int(raw) & 0xFF
         return int(round(_clamp(value, self._FAN_OFFSET_MIN, self._FAN_OFFSET_MAX) / 5.0) * 5)
@@ -521,20 +515,38 @@ class FanPageMixin:
     def _refresh_fan_offset(self):
         try:
             offset = self._normalize_offset(keyboard.fan_get_offset())
+            ec_update(fan_offset=offset)
             self._set_offset_slider(offset)
+            self._fan_offset_last_applied = offset
             if hasattr(self, "_offset_status"):
                 self._offset_status.config(text=f"Current firmware offset is +{offset}%.", fg=TEXT_DIM)
         except Exception as exc:
             print(f"[FAN_OFFSET] Read failed: {exc}")
+            try:
+                saved_offset = self._normalize_offset(load_ec_state().get("fan_offset", 0))
+                self._set_offset_slider(saved_offset)
+                self._fan_offset_last_applied = saved_offset
+                if hasattr(self, "_offset_status"):
+                    self._offset_status.config(
+                        text=f"DLL read failed, using saved offset +{saved_offset}%.",
+                        fg="#fb923c",
+                    )
+                return
+            except Exception:
+                pass
             if hasattr(self, "_offset_status"):
                 self._offset_status.config(text=f"Read failed: {exc}", fg="#f87171")
 
     def _apply_fan_offset(self):
         offset = int(round(_clamp(self._fan_offset_var.get(), self._FAN_OFFSET_MIN, self._FAN_OFFSET_MAX) / 5.0) * 5)
+        if getattr(self, "_fan_offset_last_applied", None) == offset:
+            return
         try:
             keyboard.fan_set_offset(offset)
             readback = self._normalize_offset(keyboard.fan_get_offset())
+            ec_update(fan_offset=readback)
             self._set_offset_slider(readback)
+            self._fan_offset_last_applied = readback
             if hasattr(self, "_offset_status"):
                 self._offset_status.config(text=f"Fan offset applied: +{readback}%.", fg=ACCENT3)
                 self.root.after(
@@ -545,5 +557,7 @@ class FanPageMixin:
             print(f"[FAN_OFFSET] Applied offset +{offset}%, read back +{readback}%")
         except Exception as exc:
             print(f"[FAN_OFFSET] Apply failed: {exc}")
+            ec_update(fan_offset=offset)
+            self._fan_offset_last_applied = None
             if hasattr(self, "_offset_status"):
                 self._offset_status.config(text=f"Apply failed: {exc}", fg="#f87171")

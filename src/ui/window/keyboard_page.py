@@ -7,7 +7,7 @@ Taken verbatim from main_window.py.
 
 import tkinter as tk
 
-from src.core.dll_bridge import keyboard
+from src.core.hardware_api import keyboard
 from src.utils.threads import EffectThread, ScreenSampler
 from src.utils.profiles import load_profiles, save_profiles, load_quick_colors, save_quick_colors
 from src.ui.keyboard_view import KeyboardView
