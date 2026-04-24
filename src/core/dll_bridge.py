@@ -167,22 +167,15 @@ class KeyboardDLL:
         result = -1
         if self.available:
             with _dll_lock:
-                # The reverse-engineered logs only told us the first three arguments
-                # with confidence. The OEM DLL appears to treat some of the trailing
-                # arguments as writable out-pointers, so passing NULL can fault.
-                scratch_out = (ctypes.c_ubyte * 256)()
-                scratch_len = ctypes.c_int(len(scratch_out))
-                scratch_a = ctypes.c_int(0)
-                scratch_b = ctypes.c_int(0)
                 result = self.dll.SetDCHU_DataEx(
                     4,
                     _ptr(buf),
                     256,
-                    _ptr(scratch_out),
-                    ctypes.byref(scratch_len),
+                    None,
+                    None,
                     0,
-                    ctypes.byref(scratch_a),
-                    ctypes.byref(scratch_b),
+                    None,
+                    None,
                 )
                 if result >= 0 and not is_max_mode:
                     mode = ctypes.c_ubyte(0x01)

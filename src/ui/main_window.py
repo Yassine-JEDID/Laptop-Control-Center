@@ -6,32 +6,24 @@ Taken verbatim from source. Page logic lives in window/ mixins.
 """
 
 import tkinter as tk
+import ctypes
 import math
 import traceback
 import os
 import sys
 
-import ctypes
-
-from src.core.dll_bridge import keyboard
+from src.core.dll_bridge    import keyboard
 import src.core.dll_bridge as _dll_bridge
-from src.utils.profiles import (
-    load_idle_settings,
-    load_last_state,
-    load_power_mode,
-    load_profiles,
-    save_idle_settings,
-    save_last_state,
-)
+from src.utils.profiles      import load_profiles, load_last_state, save_last_state, load_idle_settings, save_idle_settings
 
-from .window.constants   import (BG, BG_PANEL, BG_CARD, BG_HOVER,
-                                  ACCENT, ACCENT2, TEXT, TEXT_DIM,
-                                  BORDER, SIDEBAR_W, WIN_W, WIN_H)
-from .window.state       import _state, _widgets, _clamp, _stop_all
-from .window.keyboard_page  import KeyboardPageMixin
-from .window.power_page     import PowerPageMixin
-from .window.fan_page       import FanPageMixin
-from .window.settings_page  import SettingsPageMixin
+from src.ui.window.constants   import (BG, BG_PANEL, BG_CARD, BG_HOVER,
+                                 ACCENT, ACCENT2, TEXT, TEXT_DIM,
+                                 BORDER, SIDEBAR_W, WIN_W, WIN_H)
+from src.ui.window.state       import _state, _widgets, _clamp, _stop_all
+from src.ui.window.keyboard_page  import KeyboardPageMixin
+from src.ui.window.power_page     import PowerPageMixin
+from src.ui.window.fan_page       import FanPageMixin
+from src.ui.window.settings_page  import SettingsPageMixin
 
 
 class MainWindow(KeyboardPageMixin,
@@ -87,7 +79,7 @@ class MainWindow(KeyboardPageMixin,
         self.root.after(400, self._restore_brightness)
 
         # ── start monitors ────────────────────────────────────────────────────
-        from src.utils.power_monitor import PowerMonitor, IdleMonitor
+        from power_monitor import PowerMonitor, IdleMonitor
 
         self._power_monitor = PowerMonitor(
             root,
@@ -137,7 +129,7 @@ class MainWindow(KeyboardPageMixin,
         self._update_battery_ui()
         if self._idle_cfg.get("battery_powersave", True):
             if on_ac:
-                keyboard.set_power_mode(load_power_mode())
+                keyboard.set_power_mode(keyboard.POWER_PERFORMANCE)
             else:
                 keyboard.set_power_mode(keyboard.POWER_SAVING)
         if self._active_page == "power":
@@ -160,13 +152,11 @@ class MainWindow(KeyboardPageMixin,
             return
         icon = "🔌" if on_ac else ("🔋" if pct > 20 else "🪫")
         self._batt_lbl.config(text=f"{icon} {pct}%")
-        if hasattr(self, "_render_battery_status"):
-            self._render_battery_status()
 
     # ── RGB idle state machine ────────────────────────────────────────────────
 
     def _on_rgb_idle_state(self, new_state: str):
-        from src.utils.power_monitor import RGB_ACTIVE, RGB_IDLE, RGB_SLEEP
+        from power_monitor import RGB_ACTIVE, RGB_IDLE, RGB_SLEEP
         if new_state == self._rgb_idle_state:
             return
         prev = self._rgb_idle_state
@@ -179,7 +169,7 @@ class MainWindow(KeyboardPageMixin,
                 self._pre_idle_effect = _state.get("active_effect", "static")
             _stop_all()
             r, g, b = _state["color"]
-            from src.utils.threads import EffectThread
+            from threads import EffectThread
             t = EffectThread("breathing", (r, g, b), 0.5,
                              lambda rv, gv, bv: self._idle_callback(rv, gv, bv))
             t.start(self.root)
@@ -305,7 +295,7 @@ class MainWindow(KeyboardPageMixin,
     # ── Hotkeys & save ────────────────────────────────────────────────────────
 
     def _bind_shortcuts(self):
-        from src.utils.hotkeys import HotkeyManager
+        from hotkeys import HotkeyManager
         self._hotkeys = HotkeyManager(
             on_effect=      lambda e: self.root.after(0, lambda e=e: self._activate_effect(e)),
             on_brightness=  lambda d: self.root.after(0, lambda d=d: self._brightness_delta(d)),
