@@ -23,8 +23,8 @@ _DEFAULTS = {
     "power_mode":   2,    # POWER_PERFORMANCE
     "rgb_on":    True,
     "battery_charge_enabled": False,
-    "battery_charge_lower":   70,
-    "battery_charge_upper":   80,
+    "battery_charge_lower":   40,
+    "battery_charge_upper":   50,
     "battery_charge_mode":    "custom",
 }
 

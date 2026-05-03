@@ -179,6 +179,16 @@ class ServiceBackedKeyboard:
             self._service_only_unavailable("Battery charge limit")
         return self._get_local().set_battery_charge_limit(lower, upper)
 
+    def get_battery_charge_limit(self):
+        if self._backend_name() == "service":
+            data = self._unwrap(self._send_sync({"cmd": "GET_BATTERY_CHARGE_LIMIT"}), None)
+            if isinstance(data, dict):
+                return data
+            return None
+        if not self._allow_local_fallback:
+            return None
+        return self._get_local().get_battery_charge_limit()
+
     def get_power_mode(self) -> int:
         if self._backend_name() == "service":
             data = self._unwrap(self._send_sync({"cmd": "GET_POWER_MODE"}), {})

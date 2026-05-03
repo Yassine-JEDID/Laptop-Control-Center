@@ -158,17 +158,9 @@ class KeyboardDLL:
         r, g, b = self._pending
         self._pending = None
         self._set_colour_main(r, g, b)
-    
 
-
-    def set_battery_charge_limit(self, lower_limit: int, upper_limit: int) -> dict:
-        """
-        Configure the battery hold range through SetDCHU_DataEx(command=4).
-
-        Observed payloads:
-          - Custom/recommended: 1F 01 lower upper
-          - Max charge mode:    1F 00 5F 64
-        """
+    @staticmethod
+    def _normalize_battery_charge_result(lower_limit: int, upper_limit: int, mode=None) -> dict:
         lower_limit = max(0, min(100, int(lower_limit)))
         upper_limit = max(0, min(100, int(upper_limit)))
 
@@ -179,6 +171,99 @@ class KeyboardDLL:
                 upper_limit += 1
             elif lower_limit > 0:
                 lower_limit -= 1
+
+        if mode is None:
+            if lower_limit == 95 and upper_limit == 100:
+                mode = "max"
+            elif lower_limit == 70 and upper_limit == 80:
+                mode = "recommended"
+            else:
+                mode = "custom"
+
+        return {
+            "lower": lower_limit,
+            "upper": upper_limit,
+            "mode": mode,
+        }
+
+    @classmethod
+    def _decode_battery_charge_payload(cls, data) -> dict | None:
+        values = [int(v) for v in data]
+
+        def decode_at(idx):
+            if idx < 0 or idx + 3 >= len(values):
+                return None
+            marker, flag, lower, upper = values[idx], values[idx + 1], values[idx + 2], values[idx + 3]
+            if marker != 0x1F or flag not in (0x00, 0x01):
+                return None
+            if flag == 0x00:
+                return cls._normalize_battery_charge_result(95, 100, "max")
+            if 0 <= lower < upper <= 100:
+                return cls._normalize_battery_charge_result(lower, upper)
+            return None
+
+        # SetDCHU_DataEx uses 1F flag lower upper. Some firmware mirrors the
+        # same shape in GetDCHU_Data_Buffer(4), so prefer an exact decode.
+        decoded = decode_at(0)
+        if decoded:
+            return decoded
+        for idx, value in enumerate(values[:-3]):
+            if value == 0x1F:
+                decoded = decode_at(idx)
+                if decoded:
+                    return decoded
+
+        return None
+
+    def get_battery_charge_limit(self) -> dict | None:
+        """Read the current OEM battery charge limiter without changing it."""
+        if not self.available:
+            return None
+
+        payload = self._decode_battery_charge_payload(self._get_buf(4, 256))
+        if payload:
+            payload["enabled"] = True
+            payload["source"] = "buffer"
+            return payload
+
+        settings = self._read(1, 46, 64)
+        if not settings:
+            return None
+
+        mode_flag = settings[0]
+        if mode_flag == 0x00 and len(settings) >= 3 and settings[1] == 95 and settings[2] == 100:
+            payload = self._normalize_battery_charge_result(95, 100, "max")
+            payload["enabled"] = True
+            payload["source"] = "app_settings"
+            return payload
+
+        if mode_flag == 0x01:
+            candidates = []
+            if len(settings) >= 3:
+                candidates.append((settings[1], settings[2]))
+            for idx in range(1, len(settings) - 1):
+                candidates.append((settings[idx], settings[idx + 1]))
+            for lower, upper in candidates:
+                if 0 <= int(lower) < int(upper) <= 100:
+                    payload = self._normalize_battery_charge_result(lower, upper)
+                    payload["enabled"] = True
+                    payload["source"] = "app_settings"
+                    return payload
+
+        return None
+
+
+    def set_battery_charge_limit(self, lower_limit: int, upper_limit: int) -> dict:
+        """
+        Configure the battery hold range through SetDCHU_DataEx(command=4).
+
+        Observed payloads:
+          - Custom/recommended: 1F 01 lower upper
+          - Max charge mode:    1F 00 5F 64
+        """
+        normalized = self._normalize_battery_charge_result(lower_limit, upper_limit)
+        lower_limit = normalized["lower"]
+        upper_limit = normalized["upper"]
 
         is_max_mode = lower_limit == 95 and upper_limit == 100
         mode_flag = 0x00 if is_max_mode else 0x01

@@ -14,7 +14,16 @@ import sys
 
 from src.core.hardware_api  import keyboard
 import src.core.dll_bridge as _dll_bridge
-from src.utils.profiles      import load_profiles, load_last_state, save_last_state, load_idle_settings, save_idle_settings, load_power_mode
+from src.core.ec_state       import load as load_ec_state, update as ec_update
+from src.utils.profiles      import (
+    load_profiles,
+    load_last_state,
+    save_last_state,
+    load_idle_settings,
+    save_idle_settings,
+    load_power_mode,
+    save_battery_charge_settings,
+)
 
 from src.ui.window.constants   import (BG, BG_PANEL, BG_CARD, BG_HOVER,
                                  ACCENT, ACCENT2, TEXT, TEXT_DIM,
@@ -68,6 +77,7 @@ class MainWindow(KeyboardPageMixin,
         keyboard.set_colour(*_state["color"])
         keyboard.set_brightness(0)
         keyboard.turn_sleep_timer_off()
+        self._restore_battery_charge_limit()
 
         self._build_ui()
         self._bind_shortcuts()
@@ -96,6 +106,56 @@ class MainWindow(KeyboardPageMixin,
             enabled          = idle_cfg["idle_rgb_enabled"],
         )
         self._idle_monitor.start()
+
+    def _remember_battery_charge_limit(self, lower, upper, mode):
+        lower = int(lower)
+        upper = int(upper)
+        mode = str(mode or "custom")
+        ec_update(
+            battery_charge_enabled=True,
+            battery_charge_lower=lower,
+            battery_charge_upper=upper,
+            battery_charge_mode=mode,
+        )
+        settings = {
+            "battery_charge_enabled": True,
+            "battery_charge_lower": lower,
+            "battery_charge_upper": upper,
+            "battery_charge_mode": mode,
+        }
+        if mode == "custom":
+            settings["battery_charge_custom_lower"] = lower
+            settings["battery_charge_custom_upper"] = upper
+        save_battery_charge_settings(settings)
+
+    def _restore_battery_charge_limit(self):
+        try:
+            state = load_ec_state()
+            if state.get("battery_charge_enabled"):
+                lower = int(state.get("battery_charge_lower", 70))
+                upper = int(state.get("battery_charge_upper", 80))
+                mode = state.get("battery_charge_mode", "custom")
+                result = keyboard.set_battery_charge_limit(lower, upper)
+                if isinstance(result, dict) and int(result.get("result", 0)) < 0:
+                    return
+                self._remember_battery_charge_limit(lower, upper, mode)
+                return
+
+            discovered = keyboard.get_battery_charge_limit()
+            if isinstance(discovered, dict) and discovered.get("enabled"):
+                print(
+                    "[BATTERY] Discovered limiter from "
+                    f"{discovered.get('source', 'dll')}: "
+                    f"{discovered.get('lower')}-{discovered.get('upper')} "
+                    f"({discovered.get('mode', 'custom')})"
+                )
+                self._remember_battery_charge_limit(
+                    discovered.get("lower", 70),
+                    discovered.get("upper", 80),
+                    discovered.get("mode", "custom"),
+                )
+        except Exception as exc:
+            print(f"[BATTERY] limiter restore/discovery failed: {exc}")
 
     @staticmethod
     def _report_tk_exception(exc_type, exc_value, exc_tb):

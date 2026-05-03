@@ -61,6 +61,7 @@ if _BASE not in sys.path:
 from .cc_pipe  import PipeServer, PIPE_HW
 from .ec_state import load as ec_load, save as ec_save, update as ec_update
 from ..utils.monitor  import get_cpu_usage, get_gpu_stats
+from ..utils.profiles import save_battery_charge_settings
 
 try:
     ctypes.windll.ole32.CoInitializeEx(None, 0)
@@ -206,9 +207,51 @@ class HardwareWorker:
                     state.get("battery_charge_lower", 50),
                     state.get("battery_charge_upper", 70),
                 )
+            else:
+                self._discover_battery_charge_state()
             kb.turn_sleep_timer_off()
         except Exception as e:
             print(f"[HW_WORKER] Restore failed: {e}")
+
+    def _discover_battery_charge_state(self):
+        """Seed JSON from the OEM/DLL battery limiter when app state is empty."""
+        kb = self._keyboard
+        if not kb or not kb.available:
+            return
+
+        try:
+            state = kb.get_battery_charge_limit()
+        except Exception as e:
+            print(f"[HW_WORKER] Battery limiter discovery failed: {e}")
+            return
+
+        if not state or not state.get("enabled"):
+            print("[HW_WORKER] Battery limiter discovery found no enabled OEM state")
+            return
+
+        lower = int(state["lower"])
+        upper = int(state["upper"])
+        mode = str(state.get("mode", "custom"))
+        print(
+            "[HW_WORKER] Discovered battery limiter from "
+            f"{state.get('source', 'dll')}: {lower}-{upper} ({mode})"
+        )
+        ec_update(
+            battery_charge_enabled=True,
+            battery_charge_lower=lower,
+            battery_charge_upper=upper,
+            battery_charge_mode=mode,
+        )
+        settings = {
+            "battery_charge_enabled": True,
+            "battery_charge_lower": lower,
+            "battery_charge_upper": upper,
+            "battery_charge_mode": mode,
+        }
+        if mode == "custom":
+            settings["battery_charge_custom_lower"] = lower
+            settings["battery_charge_custom_upper"] = upper
+        save_battery_charge_settings(settings)
 
     def _handle_cmd(self, msg: dict) -> dict:
         cmd = msg.get("cmd", "")
@@ -292,6 +335,22 @@ class HardwareWorker:
                     battery_charge_mode=result["mode"],
                 )
                 return {"ok": True, "data": result}
+
+            elif cmd == "GET_BATTERY_CHARGE_LIMIT":
+                state = ec_load()
+                if state.get("battery_charge_enabled"):
+                    return {"ok": True, "data": {
+                        "enabled": True,
+                        "lower": int(state.get("battery_charge_lower", 70)),
+                        "upper": int(state.get("battery_charge_upper", 80)),
+                        "mode": state.get("battery_charge_mode", "custom"),
+                        "source": "ec_state",
+                    }}
+                if kb and kb.available:
+                    discovered = kb.get_battery_charge_limit()
+                    if discovered:
+                        return {"ok": True, "data": discovered}
+                return {"ok": True, "data": None}
 
             elif cmd == "RGB_ON":
                 if kb and kb.available: kb.turn_on()
