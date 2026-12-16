@@ -8,7 +8,7 @@ import ctypes
 import tkinter as tk
 
 from src.core.hardware_api import keyboard
-from src.utils.profiles import save_idle_settings
+from src.utils.profiles import save_idle_settings, load_app_setting, save_app_setting
 
 from .constants import (BG, BG_CARD, BG_PANEL, BORDER,
                          ACCENT, TEXT, TEXT_DIM)
@@ -71,8 +71,16 @@ class SettingsPageMixin:
         tk.Label(body, text="KEYBOARD", font=("Consolas", 8),
                  fg=TEXT_DIM, bg=BG).pack(anchor="w", pady=(0,6))
 
+        boot_effect_enabled = load_app_setting("boot_effect_enabled", True)
+        if not isinstance(boot_effect_enabled, bool):
+            boot_effect_enabled = True
+
+        def _on_boot_effect(on):
+            save_app_setting("boot_effect_enabled", bool(on))
+            keyboard.override_boot_effect(not on)
+
         toggle_row("Boot Effect", "Show RGB animation on laptop startup",
-                   True, lambda on: keyboard.override_boot_effect(not on))
+                   boot_effect_enabled, _on_boot_effect)
 
         timer_card = self._card(body)
         timer_card.pack(fill="x", pady=5)
@@ -86,12 +94,19 @@ class SettingsPageMixin:
                  font=("Segoe UI",9), fg=TEXT_DIM, bg=BG_CARD, anchor="w").pack(fill="x")
         timer_right = tk.Frame(timer_inner, bg=BG_CARD)
         timer_right.pack(side="right")
-        self._timer_var = tk.IntVar(value=0)
+        saved_sleep_timer = load_app_setting("sleep_timer", 0)
+        try:
+            saved_sleep_timer = max(0, min(600, int(saved_sleep_timer)))
+        except (TypeError, ValueError):
+            saved_sleep_timer = 0
+        saved_sleep_timer = round(saved_sleep_timer / 10) * 10
+        self._timer_var = tk.IntVar(value=saved_sleep_timer)
         self._timer_lbl = tk.Label(timer_right, text="Off",
                                     font=("Consolas",11,"bold"), fg=TEXT_DIM, bg=BG_CARD, width=6)
         self._timer_lbl.pack()
         def _on_timer(val):
             v = int(float(val))
+            save_app_setting("sleep_timer", v)
             if v == 0:
                 self._timer_lbl.config(text="Off", fg=TEXT_DIM)
                 keyboard.turn_sleep_timer_off()

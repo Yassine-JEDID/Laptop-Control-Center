@@ -112,6 +112,7 @@ class KeyboardPageMixin:
             _state["brightness"] = val
             bri_lbl.config(text=str(val))
             keyboard.set_brightness(val)
+            self._schedule_save()
             r, g, b = _state["color"]
             f = val / 255.0
             self._update_kb(int(r*f), int(g*f), int(b*f))
@@ -298,7 +299,7 @@ class KeyboardPageMixin:
         tk.Label(spd_col, text="SPEED", font=("Consolas", 7),
                  fg=TEXT_DIM, bg=BG).pack()
 
-        self._speed_var = tk.DoubleVar(value=2.0)
+        self._speed_var = tk.DoubleVar(value=_state.get("speed", 2.0))
         self._speed_lbl = tk.Label(spd_col, text="2.0×",
                                    font=("Consolas", 9, "bold"),
                                    fg=ACCENT, bg=BG)
@@ -381,7 +382,9 @@ class KeyboardPageMixin:
 
     def _on_speed_change(self, val):
         speed = float(val)
+        _state["speed"] = speed
         self._speed_lbl.config(text=f"{speed:.1f}×")
+        self._schedule_save()
         t = _state.get("effect_thread")
         if t: t.speed = speed
         st = _state.get("screen_thread")
@@ -467,6 +470,7 @@ class KeyboardPageMixin:
             "color":      [r,g,b],
             "brightness": _widgets["bri_var"].get() if "bri_var" in _widgets else 200,
             "effect":     _state.get("active_effect"),
+            "speed":      float(_state.get("speed", 2.0)),
         }
         save_profiles(_state["profiles"])
         self._profile_name.delete(0,"end")
@@ -500,6 +504,17 @@ class KeyboardPageMixin:
         r,g,b = data.get("color",[255,255,255])
         bri   = data.get("brightness", 200)
         effect= data.get("effect")
+        speed = data.get("speed", 2.0)
+        try:
+            speed = max(0.1, min(3.0, float(speed)))
+        except (TypeError, ValueError):
+            speed = 2.0
+        _state["speed"] = speed
+        if hasattr(self, "_speed_var"):
+            self._speed_var.set(speed)
+        if hasattr(self, "_speed_lbl"):
+            self._speed_lbl.config(text=f"{speed:.1f}×")
+        self._schedule_save()
         if "bri_var" in _widgets: _widgets["bri_var"].set(bri)
         keyboard.set_brightness(bri)
         if effect and effect not in ("static",None):

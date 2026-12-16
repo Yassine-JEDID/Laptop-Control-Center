@@ -210,9 +210,11 @@ class ScreenSampler:
     SWEEP_GRID_SHIFT = 8
     SAMPLE_STEP_SYNC = 12
     SAMPLE_STEP_SWEEP = 16
+    SWEEP_INTERVAL = 0.050
     ENABLE_DXCAM_SWEEP = os.environ.get("LCC_ENABLE_DXCAM_SWEEP", "").strip() == "1"
 
     def __init__(self, root_or_callback=None, callback=None, mode="screen_sync", speed=2.0):
+        self._root = root_or_callback if callback is not None else None
         if callback is None:
             self._callback = root_or_callback
         else:
@@ -302,7 +304,7 @@ class ScreenSampler:
             except Exception:
                 pass
 
-            time.sleep(self.INTERVAL)
+            time.sleep(self.SWEEP_INTERVAL if self.mode == "screen_sweep" else self.INTERVAL)
 
         try: sct.close()
         except Exception: pass
@@ -319,7 +321,8 @@ class ScreenSampler:
         if self._last_sweep_color is None or self._last_sweep_left is None:
             return False
         column_width = max(1, region["width"] // self.SWEEP_GRID_WIDTH)
-        return abs(region["left"] - self._last_sweep_left) < column_width
+        reuse_distance = max(8, column_width * 2)
+        return abs(region["left"] - self._last_sweep_left) < reuse_distance
 
     @classmethod
     def _process_sweep_frame(cls, frame):
@@ -329,9 +332,9 @@ class ScreenSampler:
         import numpy as np
 
         h, w = frame.shape[:2]
-        ys = np.linspace(0, h - 1, cls.SWEEP_GRID_HEIGHT, dtype=np.int32)
-        xs = np.linspace(0, w - 1, cls.SWEEP_GRID_WIDTH, dtype=np.int32)
-        s = frame[np.ix_(ys, xs)][:, :, :3]
+        y_step = max(1, h // cls.SWEEP_GRID_HEIGHT)
+        x_step = max(1, w // cls.SWEEP_GRID_WIDTH)
+        s = frame[::y_step, ::x_step, :3][:cls.SWEEP_GRID_HEIGHT, :cls.SWEEP_GRID_WIDTH]
         r = int(np.sum(s[:, :, 0], dtype=np.int32)) >> cls.SWEEP_GRID_SHIFT
         g = int(np.sum(s[:, :, 1], dtype=np.int32)) >> cls.SWEEP_GRID_SHIFT
         b = int(np.sum(s[:, :, 2], dtype=np.int32)) >> cls.SWEEP_GRID_SHIFT
@@ -367,7 +370,10 @@ class ScreenSampler:
 
         self._last = (or_, og, ob)
         try:
-            self._callback(or_, og, ob)
+            if self._root is not None:
+                self._root.after(0, lambda: self._callback(or_, og, ob))
+            else:
+                self._callback(or_, og, ob)
         except Exception:
             pass
 
@@ -399,9 +405,9 @@ class ScreenSampler:
 
         if mode == "screen_sweep":
             img = np.frombuffer(raw, dtype=np.uint8).reshape((h, w, 4))
-            ys = np.linspace(0, h - 1, cls.SWEEP_GRID_HEIGHT, dtype=np.int32)
-            xs = np.linspace(0, w - 1, cls.SWEEP_GRID_WIDTH, dtype=np.int32)
-            s = img[np.ix_(ys, xs)][:, :, :3]
+            y_step = max(1, h // cls.SWEEP_GRID_HEIGHT)
+            x_step = max(1, w // cls.SWEEP_GRID_WIDTH)
+            s = img[::y_step, ::x_step, :3][:cls.SWEEP_GRID_HEIGHT, :cls.SWEEP_GRID_WIDTH]
             b = int(np.sum(s[:, :, 0], dtype=np.int32)) >> cls.SWEEP_GRID_SHIFT
             g = int(np.sum(s[:, :, 1], dtype=np.int32)) >> cls.SWEEP_GRID_SHIFT
             r = int(np.sum(s[:, :, 2], dtype=np.int32)) >> cls.SWEEP_GRID_SHIFT

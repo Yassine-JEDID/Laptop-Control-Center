@@ -412,7 +412,7 @@ class KeyboardDLL:
                     iv = int(value)
                 except Exception:
                     continue
-                if 1 <= iv <= 125:
+                if 1 <= iv <= 110:
                     return iv
             return None
 

@@ -62,6 +62,34 @@ ERROR_PIPE_BUSY          = 231
 ERROR_NO_DATA            = 232
 
 kernel32 = ctypes.windll.kernel32
+advapi32 = ctypes.windll.advapi32
+
+
+class SECURITY_ATTRIBUTES(ctypes.Structure):
+    _fields_ = [
+        ("nLength", ctypes.wintypes.DWORD),
+        ("lpSecurityDescriptor", ctypes.c_void_p),
+        ("bInheritHandle", ctypes.wintypes.BOOL),
+    ]
+
+
+def _pipe_security_attributes():
+    """Allow authenticated users, administrators, and SYSTEM to use the pipe."""
+    descriptor = ctypes.c_void_p()
+    sddl = "D:(A;;GA;;;WD)(A;;GA;;;SY)(A;;GA;;;BA)"
+    if not advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        sddl,
+        1,
+        ctypes.byref(descriptor),
+        None,
+    ):
+        return None, None
+
+    attrs = SECURITY_ATTRIBUTES()
+    attrs.nLength = ctypes.sizeof(SECURITY_ATTRIBUTES)
+    attrs.lpSecurityDescriptor = descriptor.value
+    attrs.bInheritHandle = False
+    return attrs, descriptor
 
 
 # ── Low-level read/write ──────────────────────────────────────────────────────
@@ -141,6 +169,7 @@ class PipeServer:
 
     def _run(self):
         while self._running:
+            security, descriptor = _pipe_security_attributes()
             handle = kernel32.CreateNamedPipeW(
                 self._pipe_name,
                 PIPE_ACCESS_DUPLEX,
@@ -148,7 +177,7 @@ class PipeServer:
                 PIPE_UNLIMITED_INSTANCES,
                 65536, 65536,
                 NMPWAIT_USE_DEFAULT_WAIT,
-                None,
+                ctypes.byref(security) if security is not None else None,
             )
             if handle == INVALID_HANDLE_VALUE:
                 time.sleep(1)

@@ -11,6 +11,10 @@ os.environ.setdefault("PYTHON_JIT", "0")
 import ctypes
 import subprocess
 import sys
+import socket
+import struct
+import json
+import threading
 from datetime import datetime
 
 SERVICE_COMMANDS = {
@@ -32,8 +36,103 @@ def _startup_log(message: str):
         pass
 
 
+def _application_dir():
+    if hasattr(sys, "_MEIPASS"):
+        return sys._MEIPASS
+    if getattr(sys, "frozen", False) or hasattr(sys, "__compiled__"):
+        return os.path.dirname(os.path.abspath(sys.executable))
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+def _find_csharp_ui():
+    script_dir = _application_dir()
+    candidates = [
+        os.path.join(script_dir, "ControlCenter.App", "ControlCenter.App.exe"),
+        os.path.join(script_dir, "ControlCenter.App", "bin", "Release", "net10.0-windows", "ControlCenter.App.exe"),
+        os.path.join(script_dir, "ControlCenter.App", "bin", "Debug", "net10.0-windows", "ControlCenter.App.exe"),
+        os.path.join(script_dir, "ControlCenter.App.exe"),
+        os.path.join(os.path.dirname(sys.executable), "ControlCenter.App.exe"),
+    ]
+    for candidate in candidates:
+        if os.path.isfile(candidate):
+            return candidate
+    return None
+
+
+def _ensure_standalone_service():
+    try:
+        with socket.create_connection(("127.0.0.1", 51234), timeout=0.25) as connection:
+            payload = json.dumps({"cmd": "PING"}).encode("utf-8")
+            connection.sendall(struct.pack("<I", len(payload)) + payload)
+            header = connection.recv(4)
+            if len(header) == 4:
+                length = struct.unpack("<I", header)[0]
+                response = connection.recv(length)
+                if b'"ok":true' in response.lower():
+                    return True
+    except Exception:
+        pass
+
+    _startup_log("starting standalone TCP service")
+    try:
+        from src.core.cc_service import ServiceCore
+        global _service_core
+        _service_core = ServiceCore()
+        threading.Thread(target=_service_core.start, daemon=True).start()
+    except Exception as exc:
+        _startup_log(f"failed to start in-process service: {exc}")
+
+    import time
+    for _ in range(25):
+        time.sleep(0.2)
+        try:
+            with socket.create_connection(("127.0.0.1", 51234), timeout=0.25) as connection:
+                payload = json.dumps({"cmd": "PING"}).encode("utf-8")
+                connection.sendall(struct.pack("<I", len(payload)) + payload)
+                header = connection.recv(4)
+                if len(header) == 4:
+                    length = struct.unpack("<I", header)[0]
+                    response = connection.recv(length)
+                    if b'"ok"' in response.lower():
+                        return True
+        except Exception:
+            pass
+    return False
+
+
+def _launch_csharp_ui():
+    script_dir = _application_dir()
+    published_exe = os.path.join(script_dir, "ControlCenter.App", "ControlCenter.App.exe")
+    if os.path.isfile(published_exe):
+        _startup_log(f"launch published C# UI: {published_exe}")
+        subprocess.Popen([published_exe], cwd=os.path.dirname(published_exe))
+        return True
+
+    for configuration in ("Release", "Debug"):
+        csharp_dll = os.path.join(script_dir, "ControlCenter.App", "bin", configuration, "net10.0-windows", "ControlCenter.App.dll")
+        if os.path.isfile(csharp_dll):
+            _startup_log(f"launch C# UI via dotnet DLL: {csharp_dll}")
+            subprocess.Popen(["dotnet", csharp_dll], cwd=os.path.dirname(csharp_dll))
+            return True
+
+    csharp_exe = _find_csharp_ui()
+    if csharp_exe:
+        _startup_log(f"launch C# UI: {csharp_exe}")
+        subprocess.Popen([csharp_exe], cwd=os.path.dirname(csharp_exe))
+        return True
+
+    project_file = os.path.join(script_dir, "ControlCenter.App", "ControlCenter.App.csproj")
+    if os.path.isfile(project_file):
+        _startup_log(f"launch C# UI via dotnet: {project_file}")
+        subprocess.Popen(["dotnet", "run", "--project", project_file], cwd=os.path.dirname(project_file))
+        return True
+
+    _startup_log("C# UI executable/project not found")
+    return False
+
+
 def _should_run_service_mode(argv: list[str]) -> bool:
-    return "--worker" in argv or "--service" in argv or any(arg in SERVICE_COMMANDS for arg in argv[1:])
+    return "--worker" in argv or "--service" in argv or "--standalone" in argv or any(arg in SERVICE_COMMANDS for arg in argv[1:])
 
 
 def _run_service_mode(argv: list[str]):
@@ -72,6 +171,11 @@ def _run_service_mode(argv: list[str]):
             )
         return
 
+    if "--standalone" in argv:
+        _startup_log("fallback requested standalone service mode")
+        cc_service.run_standalone()
+        return
+
     if cc_service.HAS_WIN32 and "--service" in argv:
         import servicemanager
         import pywintypes
@@ -106,6 +210,11 @@ if ctypes.windll.kernel32.GetLastError() == 183:
         ctypes.windll.user32.ShowWindow(hwnd, 9)
         ctypes.windll.user32.SetForegroundWindow(hwnd)
     sys.exit(0)
+
+if not _launch_csharp_ui():
+    _startup_log("C# UI launch failed")
+
+sys.exit(0)
 
 try:
     ctypes.windll.ole32.CoInitializeEx(None, 0)
@@ -201,9 +310,7 @@ def _build_tray_menu():
 
 
 def _resource_path(filename):
-    if hasattr(sys, "_MEIPASS"):
-        return os.path.join(sys._MEIPASS, filename)
-    return os.path.join(os.path.dirname(os.path.abspath(__file__)), filename)
+    return os.path.join(_application_dir(), filename)
 
 
 def _set_taskbar_icon(root):
@@ -214,7 +321,7 @@ def _set_taskbar_icon(root):
     except Exception:
         pass
 
-    ico_path = _resource_path("rgboff.ico")
+    ico_path = _resource_path(os.path.join("assets", "rgboff.ico"))
     if not os.path.exists(ico_path):
         return
 
@@ -269,7 +376,18 @@ def main():
     except Exception as e:
         print(f"[UPDATE] Failed to start update check: {e}")
 
-    _root.mainloop()
+    try:
+        _root.mainloop()
+    except Exception as e:
+        _startup_log(f"UI mainloop exception: {type(e).__name__}: {e}")
+        raise
+    finally:
+        _startup_log("UI mainloop ended")
+        if _icon:
+            try:
+                _icon.stop()
+            except Exception:
+                pass
 
 
 if __name__ == "__main__":

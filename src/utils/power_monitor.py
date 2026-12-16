@@ -94,10 +94,22 @@ class PowerMonitor:
         self._thread            = None
         self._on_ac             = None
         self._battery_pct       = None
+        self._stop_evt          = threading.Event()
+        self._hwnd              = None
 
     def start(self):
+        self._stop_evt.clear()
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
+
+    def stop(self):
+        self._stop_evt.set()
+        hwnd = self._hwnd
+        if hwnd:
+            try:
+                ctypes.windll.user32.PostMessageW(hwnd, WM_QUIT, 0, 0)
+            except Exception:
+                pass
 
     def _dispatch(self, fn, *args):
         if self._root:
@@ -197,6 +209,7 @@ class PowerMonitor:
             print(f"[PowerMonitor] CreateWindowExW failed: {ctypes.GetLastError()}")
             return False
 
+        self._hwnd = hwnd
         user32.SetTimer(hwnd, BATTERY_TIMER_ID, BATTERY_INTERVAL, None)
         print("[OK] PowerMonitor: WM_POWERBROADCAST interrupt active")
 
@@ -211,16 +224,19 @@ class PowerMonitor:
             ]
 
         msg = MSG()
-        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) != 0:
+        while not self._stop_evt.is_set():
+            result = user32.GetMessageW(ctypes.byref(msg), None, 0, 0)
+            if result in (0, -1):
+                break
             user32.TranslateMessage(ctypes.byref(msg))
             user32.DispatchMessageW(ctypes.byref(msg))
 
+        self._hwnd = None
         return True
 
     def _polling_loop(self):
         """Fallback: poll every 5 s."""
-        while True:
-            time.sleep(5)
+        while not self._stop_evt.wait(5):
             self._check_power(force=False)
 
     def _check_power(self, force: bool):

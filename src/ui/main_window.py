@@ -21,6 +21,7 @@ from src.utils.profiles      import (
     save_last_state,
     load_idle_settings,
     save_idle_settings,
+    load_app_setting,
     load_power_mode,
     save_battery_charge_settings,
 )
@@ -73,10 +74,25 @@ class MainWindow(KeyboardPageMixin,
             last = {"r": 255, "g": 60, "b": 180, "brightness": 200, "effect": "static"}
         _state["color"]      = (int(last["r"]), int(last["g"]), int(last["b"]))
         _state["brightness"] = int(last["brightness"])
+        try:
+            _state["speed"] = max(0.1, min(3.0, float(last.get("speed", 2.0))))
+        except (TypeError, ValueError):
+            _state["speed"] = 2.0
 
         keyboard.set_colour(*_state["color"])
         keyboard.set_brightness(0)
         keyboard.turn_sleep_timer_off()
+        boot_effect_enabled = load_app_setting("boot_effect_enabled", True)
+        keyboard.override_boot_effect(not bool(boot_effect_enabled))
+
+        sleep_timer = load_app_setting("sleep_timer", 0)
+        try:
+            sleep_timer = max(0, min(600, int(sleep_timer)))
+        except (TypeError, ValueError):
+            sleep_timer = 0
+        if sleep_timer > 0:
+            keyboard.set_sleep_timer(round(sleep_timer / 10) * 10)
+
         self._restore_battery_charge_limit()
 
         self._build_ui()
@@ -380,6 +396,7 @@ class MainWindow(KeyboardPageMixin,
         cur = _widgets["bri_var"].get() if "bri_var" in _widgets else _state["brightness"]
         new = _clamp(cur+delta, 0, 255)
         _state["brightness"] = new
+        self._schedule_save()
         if "bri_var"   in _widgets: _widgets["bri_var"].set(new)
         if "bri_label" in _widgets: _widgets["bri_label"].config(text=str(new))
         keyboard.set_brightness(new)
@@ -391,10 +408,18 @@ class MainWindow(KeyboardPageMixin,
     def _do_save(self):
         r,g,b = _state["color"]
         bri   = _widgets["bri_var"].get() if "bri_var" in _widgets else _state["brightness"]
-        save_last_state(r, g, b, bri, _state.get("active_effect","static"))
+        save_last_state(
+            r,
+            g,
+            b,
+            bri,
+            _state.get("active_effect", "static"),
+            _state.get("speed", 2.0),
+        )
 
     def on_close(self):
         _stop_all()
         if hasattr(self, "_hotkeys"):      self._hotkeys.stop()
         if hasattr(self, "_idle_monitor"): self._idle_monitor.stop()
+        if hasattr(self, "_power_monitor"): self._power_monitor.stop()
         self.root.destroy()

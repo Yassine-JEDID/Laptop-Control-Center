@@ -28,6 +28,8 @@ import threading
 import subprocess
 import json
 import traceback
+import socket
+import struct
 
 _BASE = os.path.dirname(os.path.abspath(__file__))
 if _BASE not in sys.path:
@@ -46,7 +48,7 @@ except ImportError:
     print("[SERVICE] pywin32 not installed — running in standalone mode")
 
 from src.core.cc_pipe    import PipeServer, PipeClient, PIPE_UI, PIPE_HW
-from src.core.ec_state   import load as ec_load
+from src.core.ec_state   import load as ec_load, update as ec_update
 from src.utils.power_monitor import PowerMonitor, IdleMonitor, RGB_ACTIVE, RGB_IDLE, RGB_SLEEP
 from src.utils.profiles   import load_idle_settings
 
@@ -59,6 +61,79 @@ WORKER_SCRIPT   = os.path.join(_BASE, "hardware_worker.py")
 WORKER_RESTART_DELAY = 2.0   # seconds before restarting dead worker
 HEARTBEAT_INTERVAL   = 5.0   # seconds between pings to worker
 HEARTBEAT_TIMEOUT    = 3     # missed pings before declaring worker dead
+TCP_UI_HOST          = "127.0.0.1"
+TCP_UI_PORT          = 51234
+
+
+class TcpBridgeServer:
+    def __init__(self, on_message):
+        self._on_message = on_message
+        self._server = None
+        self._running = False
+        self._thread = None
+
+    def start(self):
+        self._server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._server.bind((TCP_UI_HOST, TCP_UI_PORT))
+        self._server.listen(5)
+        self._running = True
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+        print(f"[SERVICE] TCP UI listening on {TCP_UI_HOST}:{TCP_UI_PORT}")
+
+    def stop(self):
+        self._running = False
+        if self._server:
+            try:
+                self._server.close()
+            except Exception:
+                pass
+
+    def _read_exact(self, connection, length):
+        chunks = bytearray()
+        while len(chunks) < length:
+            chunk = connection.recv(length - len(chunks))
+            if not chunk:
+                return None
+            chunks.extend(chunk)
+        return bytes(chunks)
+
+    def _run(self):
+        while self._running:
+            try:
+                connection, _ = self._server.accept()
+            except OSError:
+                break
+            threading.Thread(target=self._serve_client, args=(connection,), daemon=True).start()
+
+    def _serve_client(self, connection):
+        print("[TCP] UI client connected")
+        with connection:
+            while self._running:
+                try:
+                    header = self._read_exact(connection, 4)
+                    if header is None:
+                        break
+                    length = struct.unpack("<I", header)[0]
+                    if length <= 0 or length > 1048576:
+                        break
+                    payload = self._read_exact(connection, length)
+                    if payload is None:
+                        break
+                    message = json.loads(payload.decode("utf-8"))
+                    print(f"[TCP] command {message.get('cmd', '')}")
+                    response = self._on_message(message)
+                    if response is not None:
+                        encoded = json.dumps(response).encode("utf-8")
+                        connection.sendall(struct.pack("<I", len(encoded)) + encoded)
+                except Exception as exc:
+                    try:
+                        encoded = json.dumps({"ok": False, "error": str(exc)}).encode("utf-8")
+                        connection.sendall(struct.pack("<I", len(encoded)) + encoded)
+                    except Exception:
+                        pass
+                    break
 
 
 def build_worker_command() -> list[str]:
@@ -82,6 +157,8 @@ class ServiceCore:
         self._watchdog_t     = None
         self._missed_pings   = 0
         self._ui_push_lock   = threading.Lock()
+        self._tcp_server     = None
+        self._local_keyboard = None
 
         # idle/power state
         idle_cfg = load_idle_settings()
@@ -106,6 +183,9 @@ class ServiceCore:
         )
         self._ui_server.start()
         print(f"[SERVICE] UI pipe listening on {PIPE_UI}")
+
+        self._tcp_server = TcpBridgeServer(self._handle_ui_cmd)
+        self._tcp_server.start()
 
         # Start hardware worker
         self._spawn_worker()
@@ -139,6 +219,8 @@ class ServiceCore:
         self._running = False
         if self._idle_monitor:
             self._idle_monitor.stop()
+        if self._tcp_server:
+            self._tcp_server.stop()
         if self._ui_server:
             self._ui_server.stop()
         if self._hw_client:
@@ -209,13 +291,119 @@ class ServiceCore:
 
     # ── Command routing ───────────────────────────────────────────────────────
 
+    def _get_local_keyboard(self):
+        if self._local_keyboard is None:
+            from src.core.dll_bridge import KeyboardDLL
+            self._local_keyboard = KeyboardDLL()
+        return self._local_keyboard
+
+    def _handle_local_command(self, msg: dict) -> dict:
+        cmd = msg.get("cmd", "")
+        kb = self._get_local_keyboard()
+        try:
+            if cmd == "PING":
+                return {"ok": True, "data": {"pong": True}}
+            if cmd == "GET_STATUS":
+                return {"ok": True, "data": {"available": bool(kb.available), "state": ec_load()}}
+            if cmd == "SET_RGB":
+                r, g, b = int(msg["r"]), int(msg["g"]), int(msg["b"])
+                if kb.available:
+                    kb.set_colour(r, g, b)
+                ec_update(rgb_r=r, rgb_g=g, rgb_b=b, rgb_on=True)
+                return {"ok": True}
+            if cmd == "SET_BRIGHTNESS":
+                value = int(msg["value"])
+                if kb.available:
+                    kb.set_brightness(value)
+                ec_update(brightness=value)
+                return {"ok": True}
+            if cmd == "SET_FAN":
+                mode = int(msg["mode"])
+                if kb.available:
+                    kb.fan_set_mode(mode)
+                ec_update(fan_mode=mode)
+                return {"ok": True}
+            if cmd == "SET_FAN_OFFSET":
+                offset = int(msg["offset"])
+                if kb.available:
+                    kb.fan_set_offset(offset)
+                ec_update(fan_offset=offset)
+                return {"ok": True}
+            if cmd == "SET_FAN_CUSTOM":
+                points = msg.get("points") or []
+                if len(points) != 3:
+                    return {"ok": False, "error": "Expected 3 fan-curve points"}
+                flat = []
+                for point in points:
+                    flat.extend((int(point[0]), int(point[1])))
+                if kb.available:
+                    kb.fan_set_custom(*flat)
+                ec_update(fan_mode=6)
+                return {"ok": True}
+            if cmd == "FAN_ANTIDUST":
+                if kb.available:
+                    kb.fan_antidust()
+                return {"ok": True}
+            if cmd == "SET_POWER":
+                mode = int(msg["mode"])
+                if kb.available:
+                    kb.set_power_mode(mode)
+                ec_update(power_mode=mode)
+                return {"ok": True}
+            if cmd == "SET_BATTERY_CHARGE_LIMIT":
+                lower = int(msg["lower"])
+                upper = int(msg["upper"])
+                if not kb.available:
+                    return {"ok": False, "error": "Battery limiter unavailable"}
+                result = kb.set_battery_charge_limit(lower, upper)
+                ec_update(battery_charge_enabled=True)
+                return {"ok": True, "data": result}
+            if cmd == "GET_BATTERY_CHARGE_LIMIT":
+                if kb.available:
+                    result = kb.get_battery_charge_limit()
+                    return {"ok": True, "data": result}
+                return {"ok": True, "data": None}
+            if cmd == "RGB_ON":
+                if kb.available:
+                    kb.turn_on()
+                ec_update(rgb_on=True)
+                return {"ok": True}
+            if cmd == "RGB_OFF":
+                if kb.available:
+                    kb.turn_off()
+                ec_update(rgb_on=False)
+                return {"ok": True}
+            if cmd == "SET_SLEEP_TIMER":
+                seconds = int(msg.get("seconds", 0))
+                if kb.available:
+                    if seconds == 0:
+                        kb.turn_sleep_timer_off()
+                    else:
+                        kb.set_sleep_timer(seconds)
+                return {"ok": True}
+            if cmd == "OVERRIDE_BOOT_EFFECT":
+                if kb.available:
+                    kb.override_boot_effect(bool(msg.get("suppress", True)))
+                return {"ok": True}
+            if cmd == "SET_HW_MODE":
+                if kb.available:
+                    kb.set_hw_mode(int(msg["mode"]))
+                return {"ok": True}
+            if cmd == "GET_FAN_STATUS":
+                if kb.available:
+                    return {"ok": True, "data": kb.fan_get_status()}
+                return {"ok": True, "data": {}}
+            if cmd == "GET_POWER_MODE":
+                if kb.available:
+                    return {"ok": True, "data": {"mode": kb.get_power_mode()}}
+                return {"ok": True, "data": {"mode": ec_load().get("power_mode", 2)}}
+            return {"ok": False, "error": f"Unknown command: {cmd}"}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
     def _hw_send(self, cmd: dict) -> dict | None:
-        """Send command to worker. Reconnects if needed."""
-        if self._hw_client is None:
-            return None
-        if not self._hw_client.connect():
-            return None
-        return self._hw_client.send(cmd)
+        """Use the direct DLL bridge; the worker named pipe is unavailable in this runtime."""
+        return self._handle_local_command(cmd)
 
     def _handle_ui_cmd(self, msg: dict) -> dict:
         """Handle commands from the UI process."""

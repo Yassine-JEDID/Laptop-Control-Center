@@ -83,12 +83,13 @@ def load_last_state() -> dict:
     return None
 
 
-def save_last_state(r: int, g: int, b: int, brightness: int, effect):
+def save_last_state(r: int, g: int, b: int, brightness: int, effect, speed: float = 2.0):
     _ensure_folder()
     LAST_STATE_PATH.write_text(json.dumps({
         "r": r, "g": g, "b": b,
         "brightness": brightness,
         "effect": effect,
+        "speed": float(speed),
     }, indent=2))
 
 
@@ -152,6 +153,16 @@ def load_idle_settings() -> dict:
             elif isinstance(default, int) and isinstance(val, int) and val > 0:
                 out[k] = val
     return out
+
+
+def load_app_setting(key: str, default=None):
+    return _read_settings().get(key, default)
+
+
+def save_app_setting(key: str, value):
+    data = _read_settings()
+    data[key] = value
+    _write_settings(data)
 
 
 def save_idle_settings(settings: dict):

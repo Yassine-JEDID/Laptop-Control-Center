@@ -59,12 +59,12 @@
     <Compile Include="updater.py" />
   </ItemGroup>
   <ItemGroup>
-    <Compile Include="InsydeDCHU.dll">
+    <Compile Include="assets\InsydeDCHU.dll">
       <Publish>True</Publish>
     </Compile>
   </ItemGroup>
   <ItemGroup>
-    <Content Include="GigabyteControlCenter.spec" />
+    <Content Include="packaging\pyinstaller\GigabyteControlCenter.spec" />
   </ItemGroup>
   <ItemGroup>
     <Folder Include="src\" />
