@@ -175,6 +175,11 @@
         </Style>
     </Window.Resources>
 
+    <Border x:Name="WindowContour"
+            BorderBrush="{DynamicResource Border}"
+            BorderThickness="1"
+            Background="{DynamicResource Bg}"
+            SnapsToDevicePixels="True">
     <Grid>
         <Grid.ColumnDefinitions>
             <ColumnDefinition Width="220" />
@@ -287,7 +292,7 @@
                                                 <Ellipse x:Name="BreathingIntensityCursor" Width="12" Height="12"
                                                          Fill="{DynamicResource AccentBlue}" Stroke="White" StrokeThickness="1.5"
                                                          Visibility="Collapsed"
-                                                         ToolTip="Instantaneous breathing intensity" />
+                                                         ToolTip="Instantaneous intensity" />
                                             </Canvas>
                                             <Slider x:Name="BrightnessSlider" Minimum="0" Maximum="255" Value="200"
                                                     Orientation="Vertical" Width="36" Height="162"
@@ -338,13 +343,24 @@
                                         <Button x:Name="StaticButton" Content="⬛  Static" Tag="static" Margin="6,6,6,0" Height="42" Click="Effect_Click" Background="{DynamicResource CardHover}" Foreground="{DynamicResource Text}" BorderThickness="0" />
                                     </UniformGrid>
                                     <Grid Margin="0,14,0,0">
-                                        <TextBlock Text="Effect speed" Foreground="{DynamicResource TextMuted}" FontSize="12" />
+                                        <TextBlock x:Name="SpeedLabel" Text="Effect speed" Foreground="{DynamicResource TextMuted}" FontSize="12" />
                                         <TextBlock x:Name="SpeedText" Text="2.0×" HorizontalAlignment="Right" Foreground="{DynamicResource Accent}" FontWeight="SemiBold" />
                                     </Grid>
                                     <Slider x:Name="SpeedSlider" Minimum="0.1" Maximum="3.0" Value="2.0" ValueChanged="SpeedChanged" />
                                 </StackPanel>
                             </Border>
-                            <Border Style="{StaticResource StatusCard}" Margin="0,16,0,0">
+                            <Border Style="{StaticResource StatusCard}" Margin="0,0,0,16">
+                                <StackPanel>
+                                    <TextBlock Text="Quick Toggles" Foreground="{DynamicResource Text}" FontSize="18" FontWeight="SemiBold" />
+                                    <UniformGrid Columns="4" Margin="0,12,0,0">
+                                        <Button x:Name="TouchPadButton" Content="🖱  Touch Pad" Margin="0,0,6,0" Height="40" Click="TouchPadToggle_Click" Background="{DynamicResource CardHover}" Foreground="{DynamicResource Text}" BorderThickness="0" />
+                                        <Button x:Name="NumLockButton" Content="🔢  Num Lock" Margin="4,0,4,0" Height="40" Click="NumLockToggle_Click" Background="{DynamicResource CardHover}" Foreground="{DynamicResource Text}" BorderThickness="0" />
+                                        <Button x:Name="ScrollLockButton" Content="📜  Scr Lock" Margin="4,0,4,0" Height="40" Click="ScrollLockToggle_Click" Background="{DynamicResource CardHover}" Foreground="{DynamicResource Text}" BorderThickness="0" />
+                                        <Button x:Name="CapsLockButton" Content="🔠  Caps Lock" Margin="6,0,0,0" Height="40" Click="CapsLockToggle_Click" Background="{DynamicResource CardHover}" Foreground="{DynamicResource Text}" BorderThickness="0" />
+                                    </UniformGrid>
+                                </StackPanel>
+                            </Border>
+                            <Border Style="{StaticResource StatusCard}" Margin="0,0,0,0">
                                 <StackPanel>
                                     <TextBlock Text="Profiles" Foreground="{DynamicResource Text}" FontSize="18" FontWeight="SemiBold" />
                                     <TextBox x:Name="ProfileNameBox" Margin="0,10,0,8" Height="36" Padding="8" Text="Profile name" />
@@ -422,7 +438,7 @@
                                             <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
                                         <TextBlock Text="Package power" Foreground="{DynamicResource TextMuted}" />
-                                        <TextBlock x:Name="CpuPowerText" Grid.Column="1" Text="-- W" Foreground="{DynamicResource TextMuted}" FontWeight="SemiBold" ToolTip="CPU package power is not exposed by the current hardware interface." />
+                                        <TextBlock x:Name="CpuPowerText" Grid.Column="1" Text="-- W" Foreground="{DynamicResource Text}" FontWeight="SemiBold" ToolTip="CPU package power (Intel RAPL)" />
                                     </Grid>
                                     <Grid Margin="0,16,0,5">
                                         <TextBlock Text="CPU utilization" Foreground="{DynamicResource TextMuted}" />
@@ -495,21 +511,12 @@
                                 <Border Grid.Column="0" Style="{StaticResource StatusCard}" Margin="0,0,8,0">
                                     <StackPanel>
                                         <TextBlock Text="Cooling mode" Foreground="{DynamicResource Text}" FontSize="16" FontWeight="SemiBold" />
-                                        <UniformGrid Columns="2" Margin="0,12,0,0">
-                                            <Button x:Name="FanAutoButton" Content="Automatic" Tag="0" Height="48" Margin="0,0,6,6" Click="FanMode_Click" Background="{DynamicResource CardHover}" Foreground="{DynamicResource Text}" BorderThickness="0" />
-                                            <Button x:Name="FanMaximumButton" Content="Maximum" Tag="1" Height="48" Margin="6,0,0,6" Click="FanMode_Click" Background="{DynamicResource CardHover}" Foreground="{DynamicResource Text}" BorderThickness="0" />
-                                            <Button x:Name="FanCustomButton" Content="Custom" Tag="6" Height="48" Margin="6,6,0,0" Click="FanMode_Click" Visibility="Collapsed" Background="{DynamicResource CardHover}" Foreground="{DynamicResource Text}" BorderThickness="0" />
+                                        <UniformGrid Columns="3" Margin="0,12,0,0">
+                                            <Button x:Name="FanAutoButton" Content="Automatic" Tag="0" Height="44" Margin="0,0,6,0" Click="FanMode_Click" Background="{DynamicResource CardHover}" Foreground="{DynamicResource Text}" BorderThickness="0" />
+                                            <Button x:Name="FanMaximumButton" Content="Maximum" Tag="1" Height="44" Margin="4,0,4,0" Click="FanMode_Click" Background="{DynamicResource CardHover}" Foreground="{DynamicResource Text}" BorderThickness="0" />
+                                            <Button x:Name="FanCustomButton" Content="Custom" Tag="6" Height="44" Margin="6,0,0,0" Click="FanMode_Click" Background="{DynamicResource CardHover}" Foreground="{DynamicResource Text}" BorderThickness="0" />
                                         </UniformGrid>
-                                        <StackPanel x:Name="CustomCurveControls" Visibility="Collapsed">
-                                            <TextBlock Text="Custom curve duty" Margin="0,14,0,6" Foreground="{DynamicResource TextMuted}" FontSize="12" />
-                                            <TextBlock Text="40°C" Foreground="{DynamicResource TextMuted}" FontSize="11" />
-                                            <Slider x:Name="CustomDuty1" Minimum="0" Maximum="100" Value="20" TickFrequency="5" IsSnapToTickEnabled="True" />
-                                            <TextBlock Text="70°C" Margin="0,8,0,0" Foreground="{DynamicResource TextMuted}" FontSize="11" />
-                                            <Slider x:Name="CustomDuty2" Minimum="0" Maximum="100" Value="60" TickFrequency="5" IsSnapToTickEnabled="True" />
-                                            <TextBlock Text="90°C" Margin="0,8,0,0" Foreground="{DynamicResource TextMuted}" FontSize="11" />
-                                            <Slider x:Name="CustomDuty3" Minimum="0" Maximum="100" Value="100" TickFrequency="5" IsSnapToTickEnabled="True" />
-                                            <Button Content="Apply custom curve" Height="44" Margin="0,12,0,0" Click="ApplyCustomFan_Click" Background="{DynamicResource AccentBlue}" Foreground="{DynamicResource AccentBlueText}" BorderThickness="0" />
-                                        </StackPanel>
+                                        <TextBlock x:Name="CustomCurveHintText" Text="Select Custom to edit separate CPU &amp; GPU fan curves below." Margin="0,10,0,0" Foreground="{DynamicResource TextMuted}" FontSize="12" />
                                     </StackPanel>
                                 </Border>
                                 <Border Grid.Column="1" Style="{StaticResource StatusCard}" Margin="8,0,0,0">
@@ -525,6 +532,47 @@
                                     </StackPanel>
                                 </Border>
                             </Grid>
+                            <Border x:Name="CustomCurveControls" Style="{StaticResource StatusCard}" Margin="0,16,0,0" Visibility="Collapsed">
+                                <StackPanel>
+                                    <Grid>
+                                        <TextBlock Text="Custom Fan Curves" Foreground="{DynamicResource Text}" FontSize="16" FontWeight="SemiBold" />
+                                        <TextBlock Text="Drag points (35°C · 45°C · 55°C · 65°C · 75°C · 85°C · 95°C)" HorizontalAlignment="Right" VerticalAlignment="Center" Foreground="{DynamicResource TextMuted}" FontSize="12" />
+                                    </Grid>
+                                    <Grid Margin="0,14,0,0">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <Border Grid.Column="0" Background="{DynamicResource Panel}" BorderBrush="{DynamicResource Border}" BorderThickness="1" CornerRadius="6" Padding="14" Margin="0,0,8,0">
+                                            <StackPanel>
+                                                <Grid Margin="0,0,0,8">
+                                                    <TextBlock Text="CPU Fan" Foreground="{DynamicResource Text}" FontSize="14" FontWeight="SemiBold" />
+                                                    <TextBlock x:Name="CpuCurveSummaryText" Text="20% · 60% · 100%" HorizontalAlignment="Right" Foreground="{DynamicResource Accent}" FontSize="12" FontWeight="SemiBold" />
+                                                </Grid>
+                                                <Canvas x:Name="CpuFanCurveCanvas" Height="175" Background="Transparent" ClipToBounds="True"
+                                                        SizeChanged="CpuFanCurveCanvas_SizeChanged"
+                                                        MouseLeftButtonDown="CpuFanCurve_MouseDown"
+                                                        MouseMove="CpuFanCurve_MouseMove"
+                                                        MouseLeftButtonUp="CpuFanCurve_MouseUp" />
+                                            </StackPanel>
+                                        </Border>
+                                        <Border Grid.Column="1" Background="{DynamicResource Panel}" BorderBrush="{DynamicResource Border}" BorderThickness="1" CornerRadius="6" Padding="14" Margin="8,0,0,0">
+                                            <StackPanel>
+                                                <Grid Margin="0,0,0,8">
+                                                    <TextBlock Text="GPU Fan" Foreground="{DynamicResource Text}" FontSize="14" FontWeight="SemiBold" />
+                                                    <TextBlock x:Name="GpuCurveSummaryText" Text="20% · 60% · 100%" HorizontalAlignment="Right" Foreground="{DynamicResource AccentBlue}" FontSize="12" FontWeight="SemiBold" />
+                                                </Grid>
+                                                <Canvas x:Name="GpuFanCurveCanvas" Height="175" Background="Transparent" ClipToBounds="True"
+                                                        SizeChanged="GpuFanCurveCanvas_SizeChanged"
+                                                        MouseLeftButtonDown="GpuFanCurve_MouseDown"
+                                                        MouseMove="GpuFanCurve_MouseMove"
+                                                        MouseLeftButtonUp="GpuFanCurve_MouseUp" />
+                                            </StackPanel>
+                                        </Border>
+                                    </Grid>
+                                    <Button Content="Apply custom curves" Height="42" Margin="0,14,0,0" Click="ApplyCustomFan_Click" Background="{DynamicResource AccentBlue}" Foreground="{DynamicResource AccentBlueText}" BorderThickness="0" />
+                                </StackPanel>
+                            </Border>
                         </StackPanel>
                         <Border Grid.Row="3" Style="{StaticResource StatusCard}">
                             <Grid>
@@ -691,4 +739,5 @@
             </ScrollViewer>
         </Grid>
     </Grid>
+    </Border>
 </Window>

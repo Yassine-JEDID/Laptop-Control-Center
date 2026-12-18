@@ -12,9 +12,9 @@ Unicode True
 ; ── Metadata ────────────────────────────────────────────────
 !define ROOT_DIR        "${__FILEDIR__}\..\.."
 !define APP_NAME        "Control Center"
-!define APP_VERSION     "2.0"
+!define APP_VERSION     "2.2"
 !define APP_PUBLISHER   "YassineJEDID"
-!define APP_EXE         "ControlCenter.exe"
+!define APP_EXE         "ControlCenter.App.exe"
 !define INSTALL_DIR     "$PROGRAMFILES64\${APP_NAME}"
 !define REG_KEY         "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}"
 
@@ -64,8 +64,14 @@ Section "!${APP_NAME} (required)" SecMain
 
   SectionIn RO   ; read-only = cannot be unchecked
 
+  ; Stop/remove any legacy Python background service from v1/early v2 installs
+  ExecWait 'taskkill /f /im "${APP_EXE}"'
+  ExecWait 'taskkill /f /im "ControlCenter.exe"'
+  nsExec::ExecToLog 'sc stop ControlCenter'
+  nsExec::ExecToLog 'sc delete ControlCenter'
+
   SetOutPath "$INSTDIR"
-  File /r "${ROOT_DIR}\artifacts\dist\ControlCenter-v2.0\*.*"
+  File /r "${ROOT_DIR}\artifacts\dist\ControlCenter-v2.2\*.*"
 
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 
@@ -90,11 +96,6 @@ Section "!${APP_NAME} (required)" SecMain
                   "$INSTDIR\${APP_EXE}" "" "$INSTDIR\${APP_EXE}" 0
   CreateShortcut  "$DESKTOP\${APP_NAME}.lnk" \
                   "$INSTDIR\${APP_EXE}" "" "$INSTDIR\${APP_EXE}" 0
-
-  nsExec::ExecToLog 'sc create ControlCenter binPath= "\"$INSTDIR\${APP_EXE}\" --service" start= auto DisplayName= "Gigabyte Control Center"'
-  nsExec::ExecToLog 'sc description ControlCenter "${APP_NAME} background hardware service"'
-  nsExec::ExecToLog 'sc failure ControlCenter reset=86400 actions=restart/5000/restart/5000/restart/10000'
-  nsExec::ExecToLog 'sc start ControlCenter'
 
 SectionEnd
 
@@ -122,7 +123,7 @@ SectionEnd
 ; ── Section descriptions (shown in components page tooltip) ─
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
   !insertmacro MUI_DESCRIPTION_TEXT ${SecMain}     \
-    "Installs ${APP_NAME}, creates shortcuts, and installs the background service."
+    "Installs ${APP_NAME} and creates Start Menu and Desktop shortcuts."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecStartup}  \
     "Automatically starts ${APP_NAME} when Windows boots, minimized to the system tray."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecDefender} \

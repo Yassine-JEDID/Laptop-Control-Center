@@ -75,6 +75,9 @@ def save_profiles(profiles: dict):
 
 
 def load_last_state() -> dict:
+    settings = _read_settings()
+    if all(key in settings for key in ("r", "g", "b", "brightness", "effect")):
+        return settings
     if LAST_STATE_PATH.exists():
         try:
             return json.loads(LAST_STATE_PATH.read_text())
@@ -83,14 +86,18 @@ def load_last_state() -> dict:
     return None
 
 
-def save_last_state(r: int, g: int, b: int, brightness: int, effect, speed: float = 2.0):
+def save_last_state(r: int, g: int, b: int, brightness: int, effect, speed: float = 2.0, effect_speeds=None):
     _ensure_folder()
-    LAST_STATE_PATH.write_text(json.dumps({
+    data = _read_settings()
+    data.update({
         "r": r, "g": g, "b": b,
         "brightness": brightness,
         "effect": effect,
         "speed": float(speed),
-    }, indent=2))
+    })
+    if effect_speeds is not None:
+        data["effect_speeds"] = effect_speeds
+    _write_settings(data)
 
 
 def load_limits() -> dict:

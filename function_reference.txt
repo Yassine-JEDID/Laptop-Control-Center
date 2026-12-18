@@ -1,0 +1,278 @@
+Laptop Control Center - function reference
+===========================================
+
+This file documents the runtime functions involved in the control-center UI,
+hardware service, RGB effects, persistence, and startup path.
+
+CONTROL CENTER STARTUP
+----------------------
+
+control_center.py
+
+_startup_log(message)
+    Appends startup diagnostics to startup.log.
+
+_application_dir()
+    Resolves the source, frozen, or packaged application directory.
+
+_find_csharp_ui()
+    Searches packaged and development locations for the WPF executable.
+
+_ensure_standalone_service()
+    Pings the local TCP hardware service and starts an in-process service when
+    no service is available.
+
+_launch_csharp_ui()
+    Starts the current source WPF project/DLL or packaged WPF executable.
+
+_should_run_service_mode(argv)
+    Detects service, worker, standalone, and service-management arguments.
+
+_run_service_mode(argv)
+    Runs the Windows service, worker, or standalone service entry point.
+
+main()
+    Creates the legacy Tk UI and tray icon when the WPF launch path is not used.
+
+ControlCenter.App/Program.cs
+
+Program.Main()
+    Creates the WPF application and MainWindow, records startup exceptions, and
+    starts the WPF dispatcher.
+
+ControlCenter.App/App.xaml.cs
+
+App.OnStartup()
+    Installs global exception logging for dispatcher, domain, and task errors.
+
+App.WriteException(source, exception)
+    Writes WPF startup/runtime exceptions to Documents/ControlCenter.
+
+WPF UI AND EFFECTS
+------------------
+
+ControlCenter.App/Views/MainWindow.xaml.cs
+
+MainWindow()
+    Builds the WPF window, loads settings, initializes timers/tray state, and
+    starts hardware polling.
+
+RestoreState()
+    Loads the saved effect, color, brightness, per-mode speed, battery range,
+    fan settings, power settings, and UI settings into controls.
+
+InitializeHardwareAsync()
+    Applies saved hardware values, starts polling, and reads current hardware.
+
+ApplyRestoredHardwareStateAsync()
+    Sends saved RGB, brightness, fan, power, sleep, idle, and battery settings.
+
+PollStatusAsync()
+    Requests fresh hardware status, fan status, power mode, and battery limits.
+
+ReadStatus(...)
+    Converts hardware/service responses into UI values and persists firmware-
+    discovered battery limits.
+
+SyncHardwareState(hardwareState)
+    Updates brightness, fan, power, and RGB-enabled state from registers. The
+    selected keyboard color remains application-controlled.
+
+QueueSave()
+    Immediately writes the complete application state to settings.json.
+
+SelectEffect(effect)
+    Stops the previous effect, restores this effect's independent speed, and
+    starts Static, animated RGB, Screen Sync, or Screen Sweep.
+
+StartEffect(effect)
+    Starts a non-screen animated effect and resets its phase.
+
+StartScreenEffect(effect)
+    Starts Screen Sync or Screen Sweep, resets the capture/filter state, and
+    starts the 50 Hz effect timer.
+
+RenderEffect()
+    Advances the selected effect. Screen capture is dispatched off the UI
+    thread; RGB effects are generated from their current phase and speed.
+
+ApplyScreenColor(rgb)
+    Starts or advances an adaptive transition from the displayed color to the
+    newest captured color, then applies the jump threshold.
+
+CalculateTransitionSteps(from, to)
+    Selects 2-10 transition points from normalized RGB distance, capped at
+    0.2 seconds at the 50 Hz screen loop.
+
+InterpolateScreenColor(from, to, progress)
+    Uses smoothstep easing and shortest-path HSV hue interpolation; falls back
+    to RGB interpolation for near-gray colors.
+
+RgbToHsvFull(...)/HsvToRgbFull(...)
+    Convert colors for smoother hue transitions.
+
+CaptureScreenRgb(sweep, phase)
+    Captures the screen aperture, ignores gray/white samples, builds a weighted
+    dominant-color histogram, normalizes the selected color, and calculates the
+    4-second ping-pong sweep position.
+
+PushNativeRgb(r, g, b)
+    Updates the preview and coalesces hardware RGB writes through one worker so
+    queued writes cannot overwhelm the UI or service.
+
+SpeedChanged(...)
+    Stores the current slider value under the active effect's name.
+
+UpdateSpeedControlVisibility()
+    Hides the speed controls for Static and shows them for animated effects.
+
+SetKeyboardColor(r, g, b)
+    Applies a manually selected keyboard color and stops non-breathing effects.
+
+ApplyBatteryLimits()
+    Sends the selected battery range to firmware and immediately saves it.
+
+BatteryLimitsChanged(...)
+    Marks battery controls dirty and schedules the apply operation.
+
+OnClosed(...)
+    Stops timers, saves state, disposes the tray icon, and closes hardware IPC.
+
+ControlCenter.App/State/AppStateStore.cs
+
+AppState
+    Immutable application-state record, including EffectSpeeds and battery data.
+
+AppStateStore.Load()
+    Reads settings.json, with legacy last_state/ec_state fallback only when
+    canonical settings are absent.
+
+AppStateStore.SaveLastState(state)
+    Compatibility wrapper that writes through to UpdateSettings.
+
+AppStateStore.UpdateSettings(state)
+    Merges all current state into the single canonical settings.json file.
+
+AppStateStore.LoadProfiles()/SaveProfiles(...)
+    Reads and writes named user profiles.
+
+ReadDoubleMap(...)
+    Reads and clamps per-effect speed values from JSON.
+
+ControlCenter.App/Services/HardwarePipeClient.cs
+
+HardwarePipeClient.Send(command)
+    Executes a hardware command through the native DLL and returns a JSON result.
+
+DecodeBatteryLimit(payload)
+    Decodes the firmware 1F/flag/lower/upper battery payload instead of assuming
+    that bytes zero and one are the limits.
+
+ReadBytes(...)/WriteBytes(...)/SetBytes(...)
+    Low-level register and DCHU DLL access helpers.
+
+ControlCenter.App/Services/SystemTelemetry.cs
+
+SystemTelemetry.ReadCpuName()/ReadCpuFrequencyMHz()/ReadCpuUsagePercent()
+    Reads CPU identity, frequency, and usage for the dashboard.
+
+SystemTelemetry.ReadMemoryUsage()/ReadGpu()/ReadBattery()
+    Reads RAM, GPU, and battery telemetry for dashboard cards.
+
+PERSISTENCE AND PYTHON FALLBACK UI
+----------------------------------
+
+src/core/ec_state.py
+
+load()
+    Reads hardware-state keys from settings.json, falling back to legacy
+    ec_state.json for migration.
+
+save(state)/update(**kwargs)
+    Merges hardware-state updates into settings.json without deleting UI state.
+
+src/utils/profiles.py
+
+_read_settings()/_write_settings(data)
+    Read and atomically rewrite the shared settings document in the Python UI.
+
+load_last_state()/save_last_state(...)
+    Read or update color, brightness, effect, and effect_speeds in settings.json.
+
+load_battery_charge_settings()/save_battery_charge_settings(settings)
+    Read and update battery enablement, ranges, mode, and custom ranges.
+
+load_power_mode()/save_power_mode(mode_id)
+    Read and update the persisted power mode.
+
+load_idle_settings()/save_idle_settings(settings)
+    Read and update idle RGB and battery power-save settings.
+
+src/utils/threads.py
+
+build_color_transition(previous, target)
+    Returns an adaptive 2-10 point smoothstep HSV-shortest-path transition,
+    capped at 0.2 seconds at 50 Hz.
+
+EffectThread.start()/stop()/_tick()
+    Runs timer-driven RGB effects on the Tk scheduler.
+
+EffectThread._build_frames()
+    Builds breathing, wave, fire, ocean, static, and Random Flash frames.
+
+EffectThread._build_random_flash_frames()
+    Builds eight non-repeating saturated color breathing cycles.
+
+ScreenSampler.start()/stop()/_run()
+    Captures screen regions and publishes filtered colors from a worker thread.
+
+ScreenSampler._build_region(...)
+    Builds the fixed center aperture or the 4-second ping-pong sweep aperture.
+
+ScreenSampler._process(...)/_process_sweep_frame(...)
+    Ignores gray/white pixels, selects a dominant chromatic histogram bin, and
+    normalizes it to a saturated RGB output.
+
+ScreenSampler._publish(color)
+    Uses adaptive transition points, output thresholding, and the UI callback.
+
+src/core/cc_service.py
+
+ServiceCore._handle_local_command(message)
+    Routes local hardware commands and performs fresh DLL reads.
+
+ServiceCore._handle_ui_cmd(message)
+    Routes UI commands to the local hardware implementation.
+
+ServiceCore._on_battery_changed()/ServiceCore._on_idle_state()
+    Applies power/idle transitions and pushes telemetry/events to the UI.
+
+src/ui/main_window.py
+
+MainWindow._schedule_save()/_do_save()
+    Immediately persists the Python fallback UI state.
+
+MainWindow._restore_battery_charge_limit()
+    Applies saved battery limits or discovers them through the DLL.
+
+src/ui/window/keyboard_page.py
+
+KeyboardPageMixin._activate_effect(key)
+    Starts the selected Python effect and restores its independent speed.
+
+KeyboardPageMixin._on_speed_change(value)
+    Stores the speed under the active Python effect.
+
+KeyboardPageMixin._on_screen_color(r, g, b)
+    Applies screen color output to the keyboard and preview.
+
+KeyboardPageMixin._save_profile()/_load_profile(...)
+    Saves and restores named color/effect/speed profiles.
+
+src/ui/window/state.py
+
+_state
+    Shared mutable Python UI state, including effect_speeds.
+
+_stop_all()
+    Stops active Python effect and screen threads.

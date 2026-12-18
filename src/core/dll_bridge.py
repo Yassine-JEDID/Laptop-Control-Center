@@ -310,6 +310,16 @@ class KeyboardDLL:
     def set_brightness(self, value: int):
         self._dispatch(self._set_brightness_main, value)
 
+    def get_colour(self):
+        data = self._read(2, 81, 3)
+        return {"r": data[0], "g": data[1], "b": data[2]}
+
+    def get_brightness(self):
+        return self._read(2, 35, 1)[0]
+
+    def get_rgb_enabled(self):
+        return self._read(2, 34, 1)[0] == 0
+
     def _set_brightness_main(self, value: int):
         self._set(103, value, 0, 0, 244)
         self._write(2, 35, value)

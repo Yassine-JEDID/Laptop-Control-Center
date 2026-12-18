@@ -15,6 +15,7 @@ import socket
 import struct
 import json
 import threading
+import time
 from datetime import datetime
 
 SERVICE_COMMANDS = {
@@ -101,31 +102,47 @@ def _ensure_standalone_service():
 
 
 def _launch_csharp_ui():
+    def launch(command, cwd):
+        try:
+            process = subprocess.Popen(command, cwd=cwd)
+            time.sleep(0.5)
+            if process.poll() is not None:
+                _startup_log(f"C# UI exited immediately with code {process.returncode}")
+                return process.returncode == 0
+            return True
+        except Exception as exc:
+            _startup_log(f"C# UI launch exception: {exc}")
+            return False
+
     script_dir = _application_dir()
+    project_file = os.path.join(script_dir, "ControlCenter.App", "ControlCenter.App.csproj")
+    if not getattr(sys, "frozen", False) and os.path.isfile(project_file):
+        debug_dll = os.path.join(script_dir, "ControlCenter.App", "bin", "Debug", "net10.0-windows", "ControlCenter.App.dll")
+        if os.path.isfile(debug_dll):
+            _startup_log(f"launch current source C# DLL via dotnet exec: {debug_dll}")
+            return launch(["dotnet", "exec", debug_dll], os.path.dirname(debug_dll))
+        _startup_log(f"launch current source C# UI via dotnet: {project_file}")
+        return launch(["dotnet", "run", "--project", project_file, "--no-launch-profile"], os.path.dirname(project_file))
+
     published_exe = os.path.join(script_dir, "ControlCenter.App", "ControlCenter.App.exe")
     if os.path.isfile(published_exe):
         _startup_log(f"launch published C# UI: {published_exe}")
-        subprocess.Popen([published_exe], cwd=os.path.dirname(published_exe))
-        return True
+        return launch([published_exe], os.path.dirname(published_exe))
 
     for configuration in ("Release", "Debug"):
         csharp_dll = os.path.join(script_dir, "ControlCenter.App", "bin", configuration, "net10.0-windows", "ControlCenter.App.dll")
         if os.path.isfile(csharp_dll):
             _startup_log(f"launch C# UI via dotnet DLL: {csharp_dll}")
-            subprocess.Popen(["dotnet", csharp_dll], cwd=os.path.dirname(csharp_dll))
-            return True
+            return launch(["dotnet", csharp_dll], os.path.dirname(csharp_dll))
 
     csharp_exe = _find_csharp_ui()
     if csharp_exe:
         _startup_log(f"launch C# UI: {csharp_exe}")
-        subprocess.Popen([csharp_exe], cwd=os.path.dirname(csharp_exe))
-        return True
+        return launch([csharp_exe], os.path.dirname(csharp_exe))
 
-    project_file = os.path.join(script_dir, "ControlCenter.App", "ControlCenter.App.csproj")
     if os.path.isfile(project_file):
         _startup_log(f"launch C# UI via dotnet: {project_file}")
-        subprocess.Popen(["dotnet", "run", "--project", project_file], cwd=os.path.dirname(project_file))
-        return True
+        return launch(["dotnet", "run", "--project", project_file], os.path.dirname(project_file))
 
     _startup_log("C# UI executable/project not found")
     return False
@@ -203,6 +220,9 @@ if _should_run_service_mode(sys.argv):
 
 _startup_log(f"ui-mode argv={sys.argv!r}")
 
+if _launch_csharp_ui():
+    sys.exit(0)
+
 _mutex = ctypes.windll.kernel32.CreateMutexW(None, False, "ControlCenter_SingleInstance")
 if ctypes.windll.kernel32.GetLastError() == 183:
     hwnd = ctypes.windll.user32.FindWindowW(None, "Control Center")
@@ -211,10 +231,7 @@ if ctypes.windll.kernel32.GetLastError() == 183:
         ctypes.windll.user32.SetForegroundWindow(hwnd)
     sys.exit(0)
 
-if not _launch_csharp_ui():
-    _startup_log("C# UI launch failed")
-
-sys.exit(0)
+_startup_log("C# UI launch failed; falling back to the legacy Tk UI")
 
 try:
     ctypes.windll.ole32.CoInitializeEx(None, 0)

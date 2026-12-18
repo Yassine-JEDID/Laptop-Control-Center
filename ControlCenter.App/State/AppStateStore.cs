@@ -12,6 +12,7 @@ internal sealed record AppState
     public int Brightness { get; init; } = 200;
     public string Effect { get; init; } = "static";
     public double Speed { get; init; } = 2.0;
+    public Dictionary<string, double> EffectSpeeds { get; init; } = new(StringComparer.OrdinalIgnoreCase);
     public int FanMode { get; init; } = 0;
     public int FanOffset { get; init; } = 0;
     public bool RgbEnabled { get; init; } = true;
@@ -31,7 +32,13 @@ internal sealed record AppState
     public string ThemeMode { get; init; } = "system";
     public bool StartOnBoot { get; init; }
     public bool TouchpadEnabled { get; init; } = true;
+    public bool BatteryChargeEnabled { get; init; }
+    public int BatteryChargeLower { get; init; } = 70;
+    public int BatteryChargeUpper { get; init; } = 80;
     public string[] FavoriteColors { get; init; } = Array.Empty<string>();
+    public bool SeparateFanCurves { get; init; }
+    public int[] CpuFanCurve { get; init; } = [15, 25, 35, 50, 70, 85, 100];
+    public int[] GpuFanCurve { get; init; } = [15, 25, 35, 50, 70, 85, 100];
 }
 
 internal static class AppStateStore
@@ -40,10 +47,10 @@ internal static class AppStateStore
         Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
         "ControlCenter");
 
-    private static readonly string LastStatePath = Path.Combine(Folder, "last_state.json");
+    private static readonly string LegacyLastStatePath = Path.Combine(Folder, "last_state.json");
     private static readonly string SettingsPath = Path.Combine(Folder, "settings.json");
-    private static readonly string EcStatePath = Path.Combine(Folder, "ec_state.json");
     private static readonly string ProfilesPath = Path.Combine(Folder, "profiles.json");
+    private static readonly JsonSerializerOptions IndentedJsonOptions = new() { WriteIndented = true };
     private static readonly object Sync = new();
 
     public static AppState Load()
@@ -55,8 +62,9 @@ internal static class AppStateStore
             var brightness = 200;
             var effect = "static";
             var speed = 2.0;
+            var effectSpeeds = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
 
-            if (TryRead(LastStatePath, out var last))
+            if (TryRead(LegacyLastStatePath, out var last))
             {
                 r = ReadByte(last, "r", r);
                 g = ReadByte(last, "g", g);
@@ -64,6 +72,7 @@ internal static class AppStateStore
                 brightness = ReadInt(last, "brightness", brightness);
                 effect = ReadString(last, "effect", effect);
                 speed = ReadDouble(last, "speed", speed);
+                effectSpeeds = ReadDoubleMap(last, "effect_speeds", effectSpeeds);
             }
 
             var fanMode = 0;
@@ -86,12 +95,26 @@ internal static class AppStateStore
             var startOnBoot = false;
             var touchpadEnabled = true;
             var favoriteColors = Array.Empty<string>();
+            var batteryChargeEnabled = false;
+            var batteryChargeLower = 70;
+            var batteryChargeUpper = 80;
+            var separateFanCurves = false;
+            var cpuFanCurve = new[] { 15, 25, 35, 50, 70, 85, 100 };
+            var gpuFanCurve = new[] { 15, 25, 35, 50, 70, 85, 100 };
 
-            if (TryRead(SettingsPath, out var settings))
+            var settingsLoaded = TryRead(SettingsPath, out var settings);
+            if (settingsLoaded)
             {
+                r = ReadByte(settings, "r", r);
+                g = ReadByte(settings, "g", g);
+                b = ReadByte(settings, "b", b);
+                brightness = ReadInt(settings, "brightness", brightness);
+                effect = ReadString(settings, "effect", effect);
+                speed = ReadDouble(settings, "speed", speed);
+                effectSpeeds = ReadDoubleMap(settings, "effect_speeds", effectSpeeds);
                 fanMode = ReadInt(settings, "fan_mode", fanMode);
                 fanOffset = ReadInt(settings, "fan_offset", fanOffset);
-                rgbEnabled = ReadBool(settings, "rgb_enabled", rgbEnabled);
+                rgbEnabled = ReadBool(settings, "rgb_enabled", ReadBool(settings, "rgb_on", rgbEnabled));
                 powerMode = ReadInt(settings, "power_mode", powerMode);
                 bootEffect = ReadBool(settings, "boot_effect_enabled", bootEffect);
                 sleepTimer = ReadInt(settings, "sleep_timer", sleepTimer);
@@ -109,16 +132,25 @@ internal static class AppStateStore
                 startOnBoot = ReadBool(settings, "start_on_boot", startOnBoot);
                 touchpadEnabled = ReadBool(settings, "touchpad_enabled", touchpadEnabled);
                 favoriteColors = ReadHexColors(settings, "favorite_colors", favoriteColors);
+                batteryChargeEnabled = ReadBool(settings, "battery_charge_enabled", batteryChargeEnabled);
+                batteryChargeLower = ReadInt(settings, "battery_charge_lower", batteryChargeLower);
+                batteryChargeUpper = ReadInt(settings, "battery_charge_upper", batteryChargeUpper);
+                separateFanCurves = ReadBool(settings, "separate_fan_curves", separateFanCurves);
+                cpuFanCurve = ReadFanCurve(settings, "cpu_fan_curve", cpuFanCurve);
+                gpuFanCurve = ReadFanCurve(settings, "gpu_fan_curve", gpuFanCurve);
             }
             if (themeMode is not ("light" or "dark" or "system" or "custom"))
                 themeMode = "system";
 
-            if (TryRead(Path.Combine(Folder, "ec_state.json"), out var ec))
+            if (!settingsLoaded && TryRead(Path.Combine(Folder, "ec_state.json"), out var ec))
             {
                 fanMode = ReadInt(ec, "fan_mode", fanMode);
                 fanOffset = ReadInt(ec, "fan_offset", fanOffset);
                 rgbEnabled = ReadBool(ec, "rgb_on", rgbEnabled);
                 powerMode = ReadInt(ec, "power_mode", powerMode);
+                batteryChargeEnabled = ReadBool(ec, "battery_charge_enabled", batteryChargeEnabled);
+                batteryChargeLower = ReadInt(ec, "battery_charge_lower", batteryChargeLower);
+                batteryChargeUpper = ReadInt(ec, "battery_charge_upper", batteryChargeUpper);
             }
 
             return new AppState
@@ -129,6 +161,7 @@ internal static class AppStateStore
                 Brightness = brightness,
                 Effect = effect,
                 Speed = speed,
+                EffectSpeeds = effectSpeeds,
                 FanMode = fanMode,
                 FanOffset = fanOffset,
                 RgbEnabled = rgbEnabled,
@@ -149,6 +182,12 @@ internal static class AppStateStore
                 StartOnBoot = startOnBoot,
                 TouchpadEnabled = touchpadEnabled,
                 FavoriteColors = favoriteColors
+                , BatteryChargeEnabled = batteryChargeEnabled
+                , BatteryChargeLower = batteryChargeLower
+                , BatteryChargeUpper = batteryChargeUpper
+                , SeparateFanCurves = separateFanCurves
+                , CpuFanCurve = cpuFanCurve
+                , GpuFanCurve = gpuFanCurve
             };
         }
     }
@@ -181,20 +220,7 @@ internal static class AppStateStore
 
     public static void SaveLastState(AppState state)
     {
-        lock (Sync)
-        {
-            Directory.CreateDirectory(Folder);
-            var value = new
-            {
-                r = state.R,
-                g = state.G,
-                b = state.B,
-                brightness = state.Brightness,
-                effect = state.Effect,
-                speed = state.Speed
-            };
-            File.WriteAllText(LastStatePath, JsonSerializer.Serialize(value, new JsonSerializerOptions { WriteIndented = true }));
-        }
+        UpdateSettings(state);
     }
 
     public static void UpdateSettings(AppState state)
@@ -231,26 +257,23 @@ internal static class AppStateStore
             map["start_on_boot"] = JsonSerializer.SerializeToElement(state.StartOnBoot);
             map["touchpad_enabled"] = JsonSerializer.SerializeToElement(state.TouchpadEnabled);
             map["favorite_colors"] = JsonSerializer.SerializeToElement(state.FavoriteColors);
+            map["battery_charge_enabled"] = JsonSerializer.SerializeToElement(state.BatteryChargeEnabled);
+            map["battery_charge_lower"] = JsonSerializer.SerializeToElement(state.BatteryChargeLower);
+            map["battery_charge_upper"] = JsonSerializer.SerializeToElement(state.BatteryChargeUpper);
+            map["separate_fan_curves"] = JsonSerializer.SerializeToElement(state.SeparateFanCurves);
+            map["cpu_fan_curve"] = JsonSerializer.SerializeToElement(state.CpuFanCurve);
+            map["gpu_fan_curve"] = JsonSerializer.SerializeToElement(state.GpuFanCurve);
+            map["r"] = JsonSerializer.SerializeToElement(state.R);
+            map["g"] = JsonSerializer.SerializeToElement(state.G);
+            map["b"] = JsonSerializer.SerializeToElement(state.B);
+            map["brightness"] = JsonSerializer.SerializeToElement(state.Brightness);
+            map["effect"] = JsonSerializer.SerializeToElement(state.Effect);
+            map["speed"] = JsonSerializer.SerializeToElement(state.Speed);
+            map["effect_speeds"] = JsonSerializer.SerializeToElement(state.EffectSpeeds);
 
-            File.WriteAllText(SettingsPath, JsonSerializer.Serialize(map, new JsonSerializerOptions { WriteIndented = true }));
+            File.WriteAllText(SettingsPath, JsonSerializer.Serialize(map, IndentedJsonOptions));
 
-            var ecState = new Dictionary<string, JsonElement>();
-            if (TryRead(EcStatePath, out var existingState) && existingState.ValueKind == JsonValueKind.Object)
-            {
-                foreach (var property in existingState.EnumerateObject())
-                    ecState[property.Name] = property.Value.Clone();
-            }
-
-            ecState["rgb_r"] = JsonSerializer.SerializeToElement(state.R);
-            ecState["rgb_g"] = JsonSerializer.SerializeToElement(state.G);
-            ecState["rgb_b"] = JsonSerializer.SerializeToElement(state.B);
-            ecState["brightness"] = JsonSerializer.SerializeToElement(state.Brightness);
-            ecState["effect"] = JsonSerializer.SerializeToElement(state.Effect);
-            ecState["rgb_on"] = JsonSerializer.SerializeToElement(state.RgbEnabled);
-            ecState["fan_mode"] = JsonSerializer.SerializeToElement(state.FanMode);
-            ecState["fan_offset"] = JsonSerializer.SerializeToElement(state.FanOffset);
-            ecState["power_mode"] = JsonSerializer.SerializeToElement(state.PowerMode);
-            File.WriteAllText(EcStatePath, JsonSerializer.Serialize(ecState, new JsonSerializerOptions { WriteIndented = true }));
+            // settings.json is the single canonical application-state file.
         }
     }
 
@@ -290,6 +313,32 @@ internal static class AppStateStore
         return root.TryGetProperty(name, out var value) && value.TryGetDouble(out var result)
             ? result
             : fallback;
+    }
+
+    private static Dictionary<string, double> ReadDoubleMap(JsonElement root, string name, Dictionary<string, double> fallback)
+    {
+        if (!root.TryGetProperty(name, out var value) || value.ValueKind != JsonValueKind.Object)
+            return fallback;
+        var result = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+        foreach (var property in value.EnumerateObject())
+            if (property.Value.TryGetDouble(out var speed))
+                result[property.Name] = Math.Clamp(speed, 0.1, 3.0);
+        return result;
+    }
+
+    private static int[] ReadFanCurve(JsonElement root, string name, int[] fallback)
+    {
+        if (!root.TryGetProperty(name, out var value) || value.ValueKind != JsonValueKind.Array || value.GetArrayLength() != fallback.Length)
+            return fallback;
+        var curve = new int[fallback.Length];
+        var index = 0;
+        foreach (var item in value.EnumerateArray())
+        {
+            if (!item.TryGetInt32(out var duty))
+                return fallback;
+            curve[index++] = Math.Clamp(duty, 0, 100);
+        }
+        return curve;
     }
 
     private static bool ReadBool(JsonElement root, string name, bool fallback)

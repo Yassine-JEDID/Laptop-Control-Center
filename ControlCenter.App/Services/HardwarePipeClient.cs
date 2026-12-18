@@ -95,6 +95,30 @@ internal sealed class HardwarePipeClient : IDisposable
         }
     }
 
+    public bool TryReadFnState(out int fnEvent, out byte ecBrightness)
+    {
+        fnEvent = 0;
+        ecBrightness = 0;
+        lock (_sync)
+        {
+            if (!TryConnect())
+                return false;
+
+            try
+            {
+                GetDCHUDataIntegerNative(1, out var rawEvent);
+                fnEvent = rawEvent & 0xFF;
+                var app = ReadBytes(2, 35, 1);
+                ecBrightness = app.Length > 0 ? app[0] : (byte)0;
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+    }
+
     public JsonElement? Send(object command)
     {
         lock (_sync)
@@ -106,7 +130,10 @@ internal sealed class HardwarePipeClient : IDisposable
             {
                 var payload = JsonSerializer.SerializeToElement(command);
                 var cmd = payload.GetProperty("cmd").GetString() ?? "";
-                if (cmd != "GET_RGB")
+                var persistRgb = cmd != "SET_RGB" ||
+                    !payload.TryGetProperty("persist", out var persistProp) ||
+                    persistProp.ValueKind != JsonValueKind.False;
+                if (cmd != "GET_RGB" && (cmd != "SET_RGB" || persistRgb))
                     WriteIpcLog("SEND_NATIVE", payload.GetRawText());
 
                 switch (cmd)
@@ -114,9 +141,15 @@ internal sealed class HardwarePipeClient : IDisposable
                     case "PING":
                         return JsonResult(true, new Dictionary<string, object> { ["pong"] = true });
                     case "SET_RGB":
-                        SetBytes(103, (byte)payload.GetProperty("g").GetInt32(), (byte)payload.GetProperty("r").GetInt32(), (byte)payload.GetProperty("b").GetInt32(), 240);
-                        WriteBytes(2, 81, (byte)payload.GetProperty("r").GetInt32(), (byte)payload.GetProperty("g").GetInt32(), (byte)payload.GetProperty("b").GetInt32());
-                        WriteBytes(2, 32, 8);
+                        var red = (byte)payload.GetProperty("r").GetInt32();
+                        var green = (byte)payload.GetProperty("g").GetInt32();
+                        var blue = (byte)payload.GetProperty("b").GetInt32();
+                        SetBytes(103, green, red, blue, 240);
+                        if (persistRgb)
+                        {
+                            WriteBytes(2, 81, red, green, blue);
+                            WriteBytes(2, 32, 8);
+                        }
                         return JsonResult(true);
                     case "SET_BRIGHTNESS":
                         var brightness = (byte)payload.GetProperty("value").GetInt32();
@@ -125,8 +158,26 @@ internal sealed class HardwarePipeClient : IDisposable
                         return JsonResult(true);
                     case "SET_FAN":
                         var fanMode = payload.GetProperty("mode").GetInt32();
+                        if (fanMode != 6)
+                            SetBytes(105, 0x0F, 0, 0, 0);
                         SetBytes(121, (byte)fanMode, 0, 0, 1);
                         WriteBytes(4, 5, (byte)fanMode);
+                        return JsonResult(true);
+                    case "SET_FAN_DUTY":
+                        var cpuDuty = Math.Clamp(payload.GetProperty("cpu").GetInt32(), 0, 100);
+                        var gpuDuty = Math.Clamp(payload.GetProperty("gpu").GetInt32(), 0, 100);
+                        var cpuByte = (byte)Math.Clamp(Math.Round(cpuDuty / 100.0 * 255), 0, 255);
+                        var gpuByte = (byte)Math.Clamp(Math.Round(gpuDuty / 100.0 * 255), 0, 255);
+                        WriteBytes(4, 5, 6);
+                        var dutyResult = SetDCHUDataNative(104, [cpuByte, gpuByte, 0, 0], 4);
+                        return JsonResult(dutyResult >= 0, new Dictionary<string, object>
+                        {
+                            ["cpu"] = cpuDuty,
+                            ["gpu"] = gpuDuty,
+                            ["result"] = dutyResult
+                        }, dutyResult < 0 ? $"Per-fan duty command failed ({dutyResult})" : null);
+                    case "SET_FAN_AUTO_DUTY":
+                        SetBytes(105, 0x0F, 0, 0, 0);
                         return JsonResult(true);
                     case "SET_FAN_OFFSET":
                         var fanOffset = payload.GetProperty("offset").GetInt32();
@@ -224,10 +275,9 @@ internal sealed class HardwarePipeClient : IDisposable
                     case "GET_BATTERY_CHARGE_LIMIT":
                         var batteryBufferRead = new byte[256];
                         GetDCHUDataBufferNative(4, batteryBufferRead);
-                        var lowerRead = batteryBufferRead[0];
-                        var upperRead = batteryBufferRead[1];
-                        if (lowerRead > 0 || upperRead > 0)
-                            return JsonResult(true, new Dictionary<string, object> { ["lower"] = lowerRead, ["upper"] = upperRead, ["mode"] = "custom", ["enabled"] = true });
+                        var firmwareLimits = DecodeBatteryLimit(batteryBufferRead);
+                        if (firmwareLimits != null)
+                            return JsonResult(true, firmwareLimits);
                         return JsonResult(true, null);
                     case "UPDATE_IDLE_CFG":
                         return JsonResult(true);
@@ -243,11 +293,11 @@ internal sealed class HardwarePipeClient : IDisposable
                             ["b"] = (int)currentRgb[2]
                         });
                     case "GET_STATUS":
-                        var ecPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "ControlCenter", "ec_state.json");
+                        var settingsPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "ControlCenter", "settings.json");
                         var statusState = new Dictionary<string, object?>();
-                        if (File.Exists(ecPath))
+                        if (File.Exists(settingsPath))
                         {
-                            var savedState = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(File.ReadAllText(ecPath));
+                            var savedState = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(File.ReadAllText(settingsPath));
                             if (savedState != null)
                             {
                                 foreach (var item in savedState)
@@ -284,6 +334,39 @@ internal sealed class HardwarePipeClient : IDisposable
         if (data != null) value["data"] = data;
         if (error != null) value["error"] = error;
         return JsonSerializer.SerializeToElement(value).Clone();
+    }
+
+    private static Dictionary<string, object>? DecodeBatteryLimit(byte[] payload)
+    {
+        for (var index = 0; index + 3 < payload.Length; index++)
+        {
+            if (payload[index] != 0x1F)
+                continue;
+
+            var flag = payload[index + 1];
+            var lower = payload[index + 2];
+            var upper = payload[index + 3];
+            if (flag == 0)
+                return new Dictionary<string, object>
+                {
+                    ["lower"] = 95,
+                    ["upper"] = 100,
+                    ["mode"] = "max",
+                    ["enabled"] = true,
+                    ["source"] = "firmware"
+                };
+            if (flag == 1 && lower < upper && upper <= 100)
+                return new Dictionary<string, object>
+                {
+                    ["lower"] = lower,
+                    ["upper"] = upper,
+                    ["mode"] = lower == 70 && upper == 80 ? "recommended" : "custom",
+                    ["enabled"] = true,
+                    ["source"] = "firmware"
+                };
+        }
+
+        return null;
     }
 
     private static int DecodeRpm(byte hi, byte lo)

@@ -11,6 +11,7 @@ _state = {
     "color":         (255, 60, 180),
     "brightness":    200,
     "speed":         2.0,
+    "effect_speeds":  {},
     "effect_thread": None,
     "screen_thread": None,
     "active_effect": "static",

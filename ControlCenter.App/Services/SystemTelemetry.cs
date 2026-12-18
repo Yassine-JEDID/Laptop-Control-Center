@@ -1,3 +1,4 @@
+using LibreHardwareMonitor.Hardware;
 using Microsoft.Win32;
 using System.Runtime.InteropServices;
 using System.Security;
@@ -12,17 +13,26 @@ internal sealed record BatteryTelemetry(int? Percent, bool? OnAc, bool IsChargin
 internal static class SystemTelemetry
 {
     private static readonly object CpuLock = new();
+    private static readonly object CpuPowerLock = new();
+    private static readonly ProcessorPowerInformation[] ProcessorBuffer = new ProcessorPowerInformation[Environment.ProcessorCount];
+    private static readonly uint ProcessorBufferSize = (uint)(Marshal.SizeOf<ProcessorPowerInformation>() * ProcessorBuffer.Length);
+    private static readonly string CachedCpuName = ReadCpuNameUncached();
     private static ulong _previousCpuTotal;
     private static ulong _previousCpuIdle;
+    private static readonly object LhmLock = new();
+    private static bool _lhmAttempted;
+    private static Computer? _lhmComputer;
+    private static IHardware? _lhmCpu;
+    private static ISensor? _lhmCpuPackagePower;
     private static readonly object NvmlLock = new();
     private static bool _nvmlAttempted;
     private static IntPtr _nvmlLibrary;
     private static IntPtr _gpuHandle;
+    private static string? _gpuName;
     private static NvmlUtilizationDelegate? _getUtilization;
     private static NvmlPowerDelegate? _getPower;
     private static NvmlTemperatureDelegate? _getTemperature;
     private static NvmlMemoryDelegate? _getMemory;
-    private static NvmlNameDelegate? _getName;
     private static NvmlClockDelegate? _getClock;
 
     private const int ProcessorInformation = 11;
@@ -127,7 +137,71 @@ internal static class SystemTelemetry
         [Out] ProcessorPowerInformation[] outputBuffer,
         uint outputBufferLength);
 
-    public static string ReadCpuName()
+    public static string ReadCpuName() => CachedCpuName;
+
+    public static double? ReadCpuPowerWatts()
+    {
+        lock (LhmLock)
+        {
+            if (!_lhmAttempted)
+            {
+                _lhmAttempted = true;
+                try
+                {
+                    _lhmComputer = new Computer { IsCpuEnabled = true };
+                    _lhmComputer.Open();
+                    _lhmCpu = _lhmComputer.Hardware.FirstOrDefault(h => h.HardwareType == HardwareType.Cpu);
+                    if (_lhmCpu is not null)
+                    {
+                        _lhmCpu.Update();
+                        _lhmCpuPackagePower =
+                            _lhmCpu.Sensors.FirstOrDefault(s =>
+                                s.SensorType == SensorType.Power &&
+                                s.Name.Contains("Package", StringComparison.OrdinalIgnoreCase)) ??
+                            _lhmCpu.Sensors.FirstOrDefault(s => s.SensorType == SensorType.Power);
+                    }
+                }
+                catch
+                {
+                    _lhmCpuPackagePower = null;
+                }
+            }
+
+            if (_lhmCpu is null || _lhmCpuPackagePower is null)
+                return null;
+
+            try
+            {
+                _lhmCpu.Update();
+                return _lhmCpuPackagePower.Value is float watts && watts >= 0
+                    ? Math.Round(watts, 1)
+                    : null;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+    }
+
+    public static void Shutdown()
+    {
+        lock (LhmLock)
+        {
+            try
+            {
+                _lhmComputer?.Close();
+            }
+            catch
+            {
+            }
+            _lhmComputer = null;
+            _lhmCpu = null;
+            _lhmCpuPackagePower = null;
+        }
+    }
+
+    private static string ReadCpuNameUncached()
     {
         try
         {
@@ -150,22 +224,23 @@ internal static class SystemTelemetry
 
     public static uint? ReadCpuFrequencyMHz()
     {
-        var processors = new ProcessorPowerInformation[Environment.ProcessorCount];
-        var bufferSize = (uint)(Marshal.SizeOf<ProcessorPowerInformation>() * processors.Length);
-        if (CallNtPowerInformation(ProcessorInformation, IntPtr.Zero, 0, processors, bufferSize) != 0)
-            return null;
-
-        ulong totalMHz = 0;
-        uint measuredProcessors = 0;
-        foreach (var processor in processors)
+        lock (CpuPowerLock)
         {
-            if (processor.CurrentMhz == 0)
-                continue;
-            totalMHz += processor.CurrentMhz;
-            measuredProcessors++;
-        }
+            if (CallNtPowerInformation(ProcessorInformation, IntPtr.Zero, 0, ProcessorBuffer, ProcessorBufferSize) != 0)
+                return null;
 
-        return measuredProcessors == 0 ? null : (uint)Math.Round((double)totalMHz / measuredProcessors);
+            ulong totalMHz = 0;
+            uint measuredProcessors = 0;
+            foreach (var processor in ProcessorBuffer)
+            {
+                if (processor.CurrentMhz == 0)
+                    continue;
+                totalMHz += processor.CurrentMhz;
+                measuredProcessors++;
+            }
+
+            return measuredProcessors == 0 ? null : (uint)Math.Round((double)totalMHz / measuredProcessors);
+        }
     }
 
     public static double? ReadCpuUsagePercent()
@@ -212,15 +287,8 @@ internal static class SystemTelemetry
         double? power = null;
         int? temperature = null;
         MemoryTelemetry? memory = null;
-        string? name = null;
         uint? frequencyMHz = null;
 
-        if (_getName is not null)
-        {
-            var buffer = new StringBuilder(128);
-            if (_getName(_gpuHandle, buffer, (uint)buffer.Capacity) == 0)
-                name = buffer.ToString();
-        }
         if (_getClock is not null && _getClock(_gpuHandle, GraphicsClock, out var clockMHz) == 0)
             frequencyMHz = clockMHz;
         if (_getUtilization is not null && _getUtilization(_gpuHandle, out var utilization) == 0)
@@ -232,7 +300,7 @@ internal static class SystemTelemetry
         if (_getMemory is not null && _getMemory(_gpuHandle, out var gpuMemory) == 0 && gpuMemory.Total > 0)
             memory = new MemoryTelemetry(gpuMemory.Used * 100.0 / gpuMemory.Total, gpuMemory.Used, gpuMemory.Total);
 
-        return new GpuTelemetry(name, frequencyMHz, usage, power, temperature, memory);
+        return new GpuTelemetry(_gpuName, frequencyMHz, usage, power, temperature, memory);
     }
 
     public static BatteryTelemetry? ReadBattery()
@@ -276,7 +344,13 @@ internal static class SystemTelemetry
             _getPower = GetExport<NvmlPowerDelegate>(_nvmlLibrary, "nvmlDeviceGetPowerUsage");
             _getTemperature = GetExport<NvmlTemperatureDelegate>(_nvmlLibrary, "nvmlDeviceGetTemperature");
             _getMemory = GetExport<NvmlMemoryDelegate>(_nvmlLibrary, "nvmlDeviceGetMemoryInfo");
-            _getName = GetExport<NvmlNameDelegate>(_nvmlLibrary, "nvmlDeviceGetName");
+            var getName = GetExport<NvmlNameDelegate>(_nvmlLibrary, "nvmlDeviceGetName");
+            if (getName is not null)
+            {
+                var buffer = new StringBuilder(128);
+                if (getName(_gpuHandle, buffer, (uint)buffer.Capacity) == 0)
+                    _gpuName = buffer.ToString();
+            }
             _getClock = GetExport<NvmlClockDelegate>(_nvmlLibrary, "nvmlDeviceGetClockInfo");
         }
     }

@@ -78,6 +78,11 @@ class MainWindow(KeyboardPageMixin,
             _state["speed"] = max(0.1, min(3.0, float(last.get("speed", 2.0))))
         except (TypeError, ValueError):
             _state["speed"] = 2.0
+        _state["effect_speeds"] = {
+            str(k): max(0.1, min(3.0, float(v)))
+            for k, v in (last.get("effect_speeds", {}) or {}).items()
+            if isinstance(v, (int, float))
+        }
 
         keyboard.set_colour(*_state["color"])
         keyboard.set_brightness(0)
@@ -403,7 +408,8 @@ class MainWindow(KeyboardPageMixin,
 
     def _schedule_save(self):
         if self._save_timer: self.root.after_cancel(self._save_timer)
-        self._save_timer = self.root.after(3000, self._do_save)
+        self._save_timer = None
+        self._do_save()
 
     def _do_save(self):
         r,g,b = _state["color"]
@@ -415,6 +421,7 @@ class MainWindow(KeyboardPageMixin,
             bri,
             _state.get("active_effect", "static"),
             _state.get("speed", 2.0),
+            _state.get("effect_speeds", {}),
         )
 
     def on_close(self):

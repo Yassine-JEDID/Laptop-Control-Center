@@ -383,6 +383,7 @@ class KeyboardPageMixin:
     def _on_speed_change(self, val):
         speed = float(val)
         _state["speed"] = speed
+        _state.setdefault("effect_speeds", {})[_state.get("active_effect", "static")] = speed
         self._speed_lbl.config(text=f"{speed:.1f}×")
         self._schedule_save()
         t = _state.get("effect_thread")
@@ -394,6 +395,10 @@ class KeyboardPageMixin:
         _stop_all()
         self._deactivate_all_effect_cards()
         _state["active_effect"] = key
+        speed = _state.setdefault("effect_speeds", {}).get(key, _state.get("speed", 2.0))
+        _state["speed"] = float(speed)
+        if hasattr(self, "_speed_var"):
+            self._speed_var.set(_state["speed"])
         self._effect_frame_counter = 0
         self._last_effect_color = None
         if hasattr(self, "_hotkeys"):

@@ -50,7 +50,7 @@ except ImportError:
 from src.core.cc_pipe    import PipeServer, PipeClient, PIPE_UI, PIPE_HW
 from src.core.ec_state   import load as ec_load, update as ec_update
 from src.utils.power_monitor import PowerMonitor, IdleMonitor, RGB_ACTIVE, RGB_IDLE, RGB_SLEEP
-from src.utils.profiles   import load_idle_settings
+from src.utils.profiles   import load_idle_settings, load_battery_charge_settings, save_battery_charge_settings
 
 # ── Service constants ─────────────────────────────────────────────────────────
 
@@ -304,7 +304,27 @@ class ServiceCore:
             if cmd == "PING":
                 return {"ok": True, "data": {"pong": True}}
             if cmd == "GET_STATUS":
-                return {"ok": True, "data": {"available": bool(kb.available), "state": ec_load()}}
+                state = ec_load()
+                if kb.available:
+                    try:
+                        state.update({
+                            "rgb_r": int(kb.get_colour()["r"]),
+                            "rgb_g": int(kb.get_colour()["g"]),
+                            "rgb_b": int(kb.get_colour()["b"]),
+                            "brightness": int(kb.get_brightness()),
+                            "rgb_on": bool(kb.get_rgb_enabled()),
+                            "fan_mode": int(kb.fan_get_mode()),
+                            "fan_offset": int(kb.fan_get_offset()),
+                            "power_mode": int(kb.get_power_mode()),
+                        })
+                    except Exception:
+                        pass
+                return {"ok": True, "data": {"available": bool(kb.available), "state": state}}
+            if cmd == "GET_RGB":
+                if kb.available:
+                    return {"ok": True, "data": kb.get_colour()}
+                state = ec_load()
+                return {"ok": True, "data": {"r": state["rgb_r"], "g": state["rgb_g"], "b": state["rgb_b"]}}
             if cmd == "SET_RGB":
                 r, g, b = int(msg["r"]), int(msg["g"]), int(msg["b"])
                 if kb.available:
@@ -356,12 +376,32 @@ class ServiceCore:
                 if not kb.available:
                     return {"ok": False, "error": "Battery limiter unavailable"}
                 result = kb.set_battery_charge_limit(lower, upper)
-                ec_update(battery_charge_enabled=True)
+                settings = {
+                    "battery_charge_enabled": True,
+                    "battery_charge_lower": int(result.get("lower", lower)),
+                    "battery_charge_upper": int(result.get("upper", upper)),
+                    "battery_charge_mode": result.get("mode", "custom"),
+                }
+                if settings["battery_charge_mode"] == "custom":
+                    settings["battery_charge_custom_lower"] = settings["battery_charge_lower"]
+                    settings["battery_charge_custom_upper"] = settings["battery_charge_upper"]
+                save_battery_charge_settings(settings)
+                ec_update(**settings)
                 return {"ok": True, "data": result}
             if cmd == "GET_BATTERY_CHARGE_LIMIT":
                 if kb.available:
                     result = kb.get_battery_charge_limit()
-                    return {"ok": True, "data": result}
+                    if result:
+                        return {"ok": True, "data": result}
+                saved = load_battery_charge_settings()
+                if saved.get("battery_charge_enabled"):
+                    return {"ok": True, "data": {
+                        "enabled": True,
+                        "lower": saved["battery_charge_lower"],
+                        "upper": saved["battery_charge_upper"],
+                        "mode": saved["battery_charge_mode"],
+                        "source": "settings",
+                    }}
                 return {"ok": True, "data": None}
             if cmd == "RGB_ON":
                 if kb.available:
