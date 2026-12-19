@@ -58,8 +58,8 @@ public partial class MainWindow : Window
     private static readonly HttpClient UpdateHttpClient = CreateUpdateHttpClient();
     private const string StartupRegistryPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string StartupRegistryValue = "LaptopControlCenter";
-    private const string UpdateVersionUrl = "https://drive.google.com/uc?export=download&id=187PQpM1zk9mEWzYC8XH06qGKGQ3CbSok&confirm=1";
-    private const string UpdateInstallerUrl = "https://drive.google.com/uc?export=download&id=16QQaARDZ23LxL8a6VFBnWyuQ9ge0V8qH&confirm=1";
+    private const string GithubLatestReleaseApiUrl = "https://api.github.com/repos/Yassine-JEDID/Laptop-Control-Center/releases/latest";
+    private const string GithubReleasesPageUrl = "https://github.com/Yassine-JEDID/Laptop-Control-Center/releases/latest";
     private AppState _state;
     private string _activeEffect = "static";
     private double _effectPhase;
@@ -203,6 +203,9 @@ public partial class MainWindow : Window
         int widthSrc,
         int heightSrc,
         int rop);
+
+    [DllImport("gdi32.dll")]
+    private static extern bool SetDeviceGammaRamp(IntPtr hdc, ushort[] lpRamp);
 
     [DllImport("user32.dll")]
     private static extern int GetSystemMetrics(int index);
@@ -357,6 +360,9 @@ public partial class MainWindow : Window
         UpdateFanModeSelection(_state.FanMode);
         UpdatePowerModeSelection(_state.PowerMode);
         UpdateRgbPowerSelection(_state.RgbEnabled);
+        BlueLightSlider.Value = _state.BlueLightFilter;
+        BlueLightText.Text = _state.BlueLightFilter.ToString();
+        ApplyBlueLightGamma(_state.BlueLightFilter);
         UpdateQuickToggleIndicators(force: true);
         UpdateBreathingIntensityCursor();
         UpdateSpeedControlVisibility();
@@ -807,7 +813,13 @@ public partial class MainWindow : Window
             FanMode = _state.FanMode == 6 ? 6 : ReadInt(hardwareState, "fan_mode", _state.FanMode),
             FanOffset = Math.Clamp(ReadInt(hardwareState, "fan_offset", _state.FanOffset), 0, 50),
             PowerMode = ReadInt(hardwareState, "power_mode", _state.PowerMode),
-            RgbEnabled = ReadBool(hardwareState, "rgb_on", _state.RgbEnabled)
+            RgbEnabled = ReadBool(hardwareState, "rgb_on", _state.RgbEnabled),
+            CameraEnabled = ReadBool(hardwareState, "camera_enabled", _state.CameraEnabled),
+            WinKeyLocked = ReadBool(hardwareState, "win_key_locked", _state.WinKeyLocked),
+            SwapWinFn = ReadBool(hardwareState, "swap_win_fn", _state.SwapWinFn),
+            FnKeyLocked = ReadBool(hardwareState, "fn_key_locked", _state.FnKeyLocked),
+            AirplaneMode = ReadBool(hardwareState, "airplane_mode", _state.AirplaneMode),
+            BlueLightFilter = Math.Clamp(ReadInt(hardwareState, "blue_light_filter", _state.BlueLightFilter), 0, 10)
         };
         var changed = syncedState != _state;
         _state = syncedState;
@@ -820,11 +832,14 @@ public partial class MainWindow : Window
             if (_activeEffect == "static" && !BlueSlider.IsMouseCaptureWithin) BlueSlider.Value = _state.B;
             if (!BrightnessSlider.IsMouseCaptureWithin) BrightnessSlider.Value = _state.Brightness;
             if (!FanOffsetSlider.IsMouseCaptureWithin) FanOffsetSlider.Value = _state.FanOffset;
+            if (!BlueLightSlider.IsMouseCaptureWithin) BlueLightSlider.Value = _state.BlueLightFilter;
         }
         finally
         {
             _syncingHardwareState = false;
         }
+
+        BlueLightText.Text = _state.BlueLightFilter.ToString();
 
         if (_activeEffect == "static")
         {
@@ -838,6 +853,10 @@ public partial class MainWindow : Window
         UpdateFanModeSelection(_state.FanMode);
         UpdatePowerModeSelection(_state.PowerMode);
         UpdateRgbPowerSelection(_state.RgbEnabled);
+        BlueLightSlider.Value = _state.BlueLightFilter;
+        BlueLightText.Text = _state.BlueLightFilter.ToString();
+        ApplyBlueLightGamma(_state.BlueLightFilter);
+        UpdateQuickToggleIndicators(force: true);
         if (changed) QueueSave();
     }
 
@@ -1085,6 +1104,9 @@ public partial class MainWindow : Window
         UpdateFanModeSelection(_state.FanMode);
         UpdatePowerModeSelection(_state.PowerMode);
         UpdateRgbPowerSelection(_state.RgbEnabled);
+        BlueLightSlider.Value = _state.BlueLightFilter;
+        BlueLightText.Text = _state.BlueLightFilter.ToString();
+        ApplyBlueLightGamma(_state.BlueLightFilter);
         UpdateQuickToggleIndicators(force: true);
     }
 
@@ -1191,7 +1213,8 @@ public partial class MainWindow : Window
     private static HttpClient CreateUpdateHttpClient()
     {
         var client = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0");
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("ControlCenter/2.3");
+        client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
         return client;
     }
 
@@ -2492,6 +2515,9 @@ public partial class MainWindow : Window
         keybd_event(91, 0, 2, UIntPtr.Zero);
         keybd_event(135, 0, 2, UIntPtr.Zero);
         _state = _state with { TouchpadEnabled = enabled };
+        BlueLightSlider.Value = _state.BlueLightFilter;
+        BlueLightText.Text = _state.BlueLightFilter.ToString();
+        ApplyBlueLightGamma(_state.BlueLightFilter);
         UpdateQuickToggleIndicators(force: true);
         QueueSave();
     }
@@ -2499,6 +2525,105 @@ public partial class MainWindow : Window
     private void TouchPadToggle_Click(object sender, RoutedEventArgs e)
     {
         TouchpadCheck.IsChecked = !_state.TouchpadEnabled;
+    }
+
+    private void CameraToggle_Click(object sender, RoutedEventArgs e)
+    {
+        var enabled = !_state.CameraEnabled;
+        _state = _state with { CameraEnabled = enabled };
+        BlueLightSlider.Value = _state.BlueLightFilter;
+        BlueLightText.Text = _state.BlueLightFilter.ToString();
+        ApplyBlueLightGamma(_state.BlueLightFilter);
+        UpdateQuickToggleIndicators(force: true);
+        QueueSave();
+        SendHardwareCommand(new { cmd = "SET_CAMERA", enabled }, enabled ? "Camera enabled" : "Camera disabled");
+    }
+
+    private void WinKeyLockToggle_Click(object sender, RoutedEventArgs e)
+    {
+        var locked = !_state.WinKeyLocked;
+        _state = _state with { WinKeyLocked = locked };
+        BlueLightSlider.Value = _state.BlueLightFilter;
+        BlueLightText.Text = _state.BlueLightFilter.ToString();
+        ApplyBlueLightGamma(_state.BlueLightFilter);
+        UpdateQuickToggleIndicators(force: true);
+        QueueSave();
+        SendHardwareCommand(new { cmd = "SET_WIN_KEY_LOCK", locked }, locked ? "Windows key locked" : "Windows key unlocked");
+    }
+
+    private void SwapWinFnToggle_Click(object sender, RoutedEventArgs e)
+    {
+        var swapped = !_state.SwapWinFn;
+        _state = _state with { SwapWinFn = swapped };
+        BlueLightSlider.Value = _state.BlueLightFilter;
+        BlueLightText.Text = _state.BlueLightFilter.ToString();
+        ApplyBlueLightGamma(_state.BlueLightFilter);
+        UpdateQuickToggleIndicators(force: true);
+        QueueSave();
+        SendHardwareCommand(new { cmd = "SET_SWAP_WIN_FN", swapped }, swapped ? "Win & Fn swapped" : "Win & Fn restored");
+    }
+
+    private void FnKeyLockToggle_Click(object sender, RoutedEventArgs e)
+    {
+        var locked = !_state.FnKeyLocked;
+        _state = _state with { FnKeyLocked = locked };
+        BlueLightSlider.Value = _state.BlueLightFilter;
+        BlueLightText.Text = _state.BlueLightFilter.ToString();
+        ApplyBlueLightGamma(_state.BlueLightFilter);
+        UpdateQuickToggleIndicators(force: true);
+        QueueSave();
+        SendHardwareCommand(new { cmd = "SET_FN_KEY_LOCK", locked }, locked ? "Fn key locked" : "Fn key unlocked");
+    }
+
+    private void AirplaneToggle_Click(object sender, RoutedEventArgs e)
+    {
+        var enabled = !_state.AirplaneMode;
+        _state = _state with { AirplaneMode = enabled };
+        BlueLightSlider.Value = _state.BlueLightFilter;
+        BlueLightText.Text = _state.BlueLightFilter.ToString();
+        ApplyBlueLightGamma(_state.BlueLightFilter);
+        UpdateQuickToggleIndicators(force: true);
+        QueueSave();
+        SendHardwareCommand(new { cmd = "SET_AIRPLANE", enabled }, enabled ? "Airplane mode enabled" : "Airplane mode disabled");
+    }
+
+    private void BlueLightChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (!IsLoaded || _syncingHardwareState) return;
+        var level = Math.Clamp((int)Math.Round(BlueLightSlider.Value), 0, 10);
+        BlueLightText.Text = level.ToString();
+        if (_state.BlueLightFilter == level) return;
+
+        _state = _state with { BlueLightFilter = level };
+        ApplyBlueLightGamma(level);
+        QueueSave();
+        _ = Task.Run(() => _pipe.Send(new { cmd = "SET_BLUE_LIGHT", level }));
+    }
+
+    private static void ApplyBlueLightGamma(int level)
+    {
+        var hdc = GetDC(IntPtr.Zero);
+        if (hdc == IntPtr.Zero) return;
+        try
+        {
+            var t = Math.Clamp(level, 0, 10) / 10.0;
+            var rScale = 1.0;
+            var gScale = 1.0 - 0.16 * t;
+            var bScale = 1.0 - 0.45 * t;
+            var ramp = new ushort[256 * 3];
+            for (var i = 0; i < 256; i++)
+            {
+                var baseVal = i * 257;
+                ramp[i] = (ushort)Math.Clamp((int)Math.Round(baseVal * rScale), 0, 65535);
+                ramp[256 + i] = (ushort)Math.Clamp((int)Math.Round(baseVal * gScale), 0, 65535);
+                ramp[512 + i] = (ushort)Math.Clamp((int)Math.Round(baseVal * bScale), 0, 65535);
+            }
+            SetDeviceGammaRamp(hdc, ramp);
+        }
+        finally
+        {
+            ReleaseDC(IntPtr.Zero, hdc);
+        }
     }
 
     private void NumLockToggle_Click(object sender, RoutedEventArgs e)
@@ -2548,7 +2673,12 @@ public partial class MainWindow : Window
 
     private void UpdateQuickToggleIndicators(bool force = false)
     {
+        SetToggleButtonVisual(CameraButton, _state.CameraEnabled);
         SetToggleButtonVisual(TouchPadButton, _state.TouchpadEnabled);
+        SetToggleButtonVisual(WinKeyLockButton, _state.WinKeyLocked);
+        SetToggleButtonVisual(SwapWinFnButton, _state.SwapWinFn);
+        SetToggleButtonVisual(FnKeyLockButton, _state.FnKeyLocked);
+        SetToggleButtonVisual(AirplaneButton, _state.AirplaneMode);
         UpdateLockKeyIndicators(force);
     }
 
@@ -2566,22 +2696,51 @@ public partial class MainWindow : Window
 
         try
         {
-            var versionText = await UpdateHttpClient.GetStringAsync(UpdateVersionUrl);
-            if (versionText.TrimStart().StartsWith('<'))
-                throw new InvalidDataException("The update service returned a web page instead of a version number.");
-            if (!double.TryParse(versionText.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var latestVersion))
-                throw new InvalidDataException("The update service returned an invalid version number.");
+            using var response = await UpdateHttpClient.GetAsync(GithubLatestReleaseApiUrl);
+            if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+            {
+                System.Windows.MessageBox.Show(this, $"No GitHub releases published yet (current version {GetApplicationVersion()}).", "Updates", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+            response.EnsureSuccessStatusCode();
 
-            var currentVersion = double.Parse(GetApplicationVersion(), CultureInfo.InvariantCulture);
-            if (latestVersion <= currentVersion)
+            var jsonText = await response.Content.ReadAsStringAsync();
+            using var doc = JsonDocument.Parse(jsonText);
+            var root = doc.RootElement;
+            var tagName = root.TryGetProperty("tag_name", out var tagProp) ? tagProp.GetString() ?? "" : "";
+            var normalizedTag = tagName.Trim().TrimStart('v', 'V');
+            if (!Version.TryParse(normalizedTag, out var latestVersion))
+                throw new InvalidDataException($"Invalid GitHub release tag: '{tagName}'.");
+
+            var currentVersion = Assembly.GetExecutingAssembly().GetName().Version ?? new Version(2, 3, 0);
+            var normalizedCurrent = new Version(currentVersion.Major, currentVersion.Minor, Math.Max(0, currentVersion.Build));
+            var normalizedLatest = new Version(latestVersion.Major, latestVersion.Minor, Math.Max(0, latestVersion.Build));
+            if (normalizedLatest <= normalizedCurrent)
             {
                 System.Windows.MessageBox.Show(this, $"You are up to date (version {GetApplicationVersion()}).", "Updates", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
 
+            var downloadUrl = GithubReleasesPageUrl;
+            if (root.TryGetProperty("html_url", out var htmlProp) && !string.IsNullOrWhiteSpace(htmlProp.GetString()))
+                downloadUrl = htmlProp.GetString()!;
+            if (root.TryGetProperty("assets", out var assetsProp) && assetsProp.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var asset in assetsProp.EnumerateArray())
+                {
+                    var name = asset.TryGetProperty("name", out var nameProp) ? nameProp.GetString() ?? "" : "";
+                    var assetUrl = asset.TryGetProperty("browser_download_url", out var urlProp) ? urlProp.GetString() : null;
+                    if (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(assetUrl))
+                    {
+                        downloadUrl = assetUrl;
+                        break;
+                    }
+                }
+            }
+
             var update = System.Windows.MessageBox.Show(
                 this,
-                $"Version {latestVersion.ToString("0.##", CultureInfo.InvariantCulture)} is available. Open the installer download?",
+                $"Version {normalizedLatest.ToString(2)} is available. Download the installer from GitHub?",
                 "Update available",
                 MessageBoxButton.YesNo,
                 MessageBoxImage.Information);
@@ -2589,12 +2748,12 @@ public partial class MainWindow : Window
             {
                 System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
                 {
-                    FileName = UpdateInstallerUrl,
+                    FileName = downloadUrl,
                     UseShellExecute = true
                 });
             }
         }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or InvalidDataException or FormatException or System.ComponentModel.Win32Exception)
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or InvalidDataException or FormatException or JsonException or System.ComponentModel.Win32Exception)
         {
             System.Windows.MessageBox.Show(this, $"Could not check for updates: {ex.Message}", "Update check failed", MessageBoxButton.OK, MessageBoxImage.Error);
         }
@@ -2866,6 +3025,8 @@ public partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        if (_state.BlueLightFilter > 0)
+            ApplyBlueLightGamma(0);
         if (_state.FanMode == 6)
             _pipe.Send(new { cmd = "SET_FAN_AUTO_DUTY" });
         if (_keyboardHookHandle != IntPtr.Zero)

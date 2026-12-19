@@ -4,8 +4,8 @@ setlocal
 cd /d "%~dp0.."
 if errorlevel 1 exit /b 1
 
-set "APP_VERSION=2.2.0"
-set "DIST_ROOT=artifacts\dist\ControlCenter-v2.2"
+set "APP_VERSION=2.3.0"
+set "DIST_ROOT=artifacts\dist\ControlCenter-v2.3"
 
 if exist "%DIST_ROOT%" rmdir /s /q "%DIST_ROOT%"
 mkdir "%DIST_ROOT%"
@@ -27,4 +27,4 @@ if not defined MAKENSIS (
 "%MAKENSIS%" "%CD%\packaging\installer\installer.nsi"
 if errorlevel 1 exit /b 1
 
-echo Release 2.2 built at "%DIST_ROOT%".
+echo Release 2.3 built at "%DIST_ROOT%".

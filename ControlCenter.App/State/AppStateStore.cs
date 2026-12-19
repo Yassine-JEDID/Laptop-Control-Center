@@ -32,6 +32,12 @@ internal sealed record AppState
     public string ThemeMode { get; init; } = "system";
     public bool StartOnBoot { get; init; }
     public bool TouchpadEnabled { get; init; } = true;
+    public bool CameraEnabled { get; init; } = true;
+    public bool WinKeyLocked { get; init; }
+    public bool SwapWinFn { get; init; }
+    public bool FnKeyLocked { get; init; }
+    public bool AirplaneMode { get; init; }
+    public int BlueLightFilter { get; init; }
     public bool BatteryChargeEnabled { get; init; }
     public int BatteryChargeLower { get; init; } = 70;
     public int BatteryChargeUpper { get; init; } = 80;
@@ -94,6 +100,12 @@ internal static class AppStateStore
             var themeMode = "system";
             var startOnBoot = false;
             var touchpadEnabled = true;
+            var cameraEnabled = true;
+            var winKeyLocked = false;
+            var swapWinFn = false;
+            var fnKeyLocked = false;
+            var airplaneMode = false;
+            var blueLightFilter = 0;
             var favoriteColors = Array.Empty<string>();
             var batteryChargeEnabled = false;
             var batteryChargeLower = 70;
@@ -131,6 +143,12 @@ internal static class AppStateStore
                 themeMode = ReadString(settings, "theme_mode", themeMode);
                 startOnBoot = ReadBool(settings, "start_on_boot", startOnBoot);
                 touchpadEnabled = ReadBool(settings, "touchpad_enabled", touchpadEnabled);
+                cameraEnabled = ReadBool(settings, "camera_enabled", cameraEnabled);
+                winKeyLocked = ReadBool(settings, "win_key_locked", winKeyLocked);
+                swapWinFn = ReadBool(settings, "swap_win_fn", swapWinFn);
+                fnKeyLocked = ReadBool(settings, "fn_key_locked", fnKeyLocked);
+                airplaneMode = ReadBool(settings, "airplane_mode", airplaneMode);
+                blueLightFilter = ReadInt(settings, "blue_light_filter", blueLightFilter);
                 favoriteColors = ReadHexColors(settings, "favorite_colors", favoriteColors);
                 batteryChargeEnabled = ReadBool(settings, "battery_charge_enabled", batteryChargeEnabled);
                 batteryChargeLower = ReadInt(settings, "battery_charge_lower", batteryChargeLower);
@@ -181,6 +199,12 @@ internal static class AppStateStore
                 ThemeMode = themeMode,
                 StartOnBoot = startOnBoot,
                 TouchpadEnabled = touchpadEnabled,
+                CameraEnabled = cameraEnabled,
+                WinKeyLocked = winKeyLocked,
+                SwapWinFn = swapWinFn,
+                FnKeyLocked = fnKeyLocked,
+                AirplaneMode = airplaneMode,
+                BlueLightFilter = Math.Clamp(blueLightFilter, 0, 10),
                 FavoriteColors = favoriteColors
                 , BatteryChargeEnabled = batteryChargeEnabled
                 , BatteryChargeLower = batteryChargeLower
@@ -256,6 +280,12 @@ internal static class AppStateStore
             map["theme_mode"] = JsonSerializer.SerializeToElement(state.ThemeMode);
             map["start_on_boot"] = JsonSerializer.SerializeToElement(state.StartOnBoot);
             map["touchpad_enabled"] = JsonSerializer.SerializeToElement(state.TouchpadEnabled);
+            map["camera_enabled"] = JsonSerializer.SerializeToElement(state.CameraEnabled);
+            map["win_key_locked"] = JsonSerializer.SerializeToElement(state.WinKeyLocked);
+            map["swap_win_fn"] = JsonSerializer.SerializeToElement(state.SwapWinFn);
+            map["fn_key_locked"] = JsonSerializer.SerializeToElement(state.FnKeyLocked);
+            map["airplane_mode"] = JsonSerializer.SerializeToElement(state.AirplaneMode);
+            map["blue_light_filter"] = JsonSerializer.SerializeToElement(state.BlueLightFilter);
             map["favorite_colors"] = JsonSerializer.SerializeToElement(state.FavoriteColors);
             map["battery_charge_enabled"] = JsonSerializer.SerializeToElement(state.BatteryChargeEnabled);
             map["battery_charge_lower"] = JsonSerializer.SerializeToElement(state.BatteryChargeLower);

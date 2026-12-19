@@ -352,12 +352,22 @@
                             <Border Style="{StaticResource StatusCard}" Margin="0,0,0,16">
                                 <StackPanel>
                                     <TextBlock Text="Quick Toggles" Foreground="{DynamicResource Text}" FontSize="18" FontWeight="SemiBold" />
-                                    <UniformGrid Columns="4" Margin="0,12,0,0">
-                                        <Button x:Name="TouchPadButton" Content="🖱  Touch Pad" Margin="0,0,6,0" Height="40" Click="TouchPadToggle_Click" Background="{DynamicResource CardHover}" Foreground="{DynamicResource Text}" BorderThickness="0" />
-                                        <Button x:Name="NumLockButton" Content="🔢  Num Lock" Margin="4,0,4,0" Height="40" Click="NumLockToggle_Click" Background="{DynamicResource CardHover}" Foreground="{DynamicResource Text}" BorderThickness="0" />
-                                        <Button x:Name="ScrollLockButton" Content="📜  Scr Lock" Margin="4,0,4,0" Height="40" Click="ScrollLockToggle_Click" Background="{DynamicResource CardHover}" Foreground="{DynamicResource Text}" BorderThickness="0" />
-                                        <Button x:Name="CapsLockButton" Content="🔠  Caps Lock" Margin="6,0,0,0" Height="40" Click="CapsLockToggle_Click" Background="{DynamicResource CardHover}" Foreground="{DynamicResource Text}" BorderThickness="0" />
+                                    <UniformGrid Columns="3" Margin="0,12,0,0">
+                                        <Button x:Name="CameraButton" Content="📷  Camera" Margin="0,0,6,6" Height="40" Click="CameraToggle_Click" Background="{DynamicResource CardHover}" Foreground="{DynamicResource Text}" BorderThickness="0" />
+                                        <Button x:Name="TouchPadButton" Content="🖱  Touch Pad" Margin="4,0,4,6" Height="40" Click="TouchPadToggle_Click" Background="{DynamicResource CardHover}" Foreground="{DynamicResource Text}" BorderThickness="0" />
+                                        <Button x:Name="NumLockButton" Content="🔢  Num Lock" Margin="6,0,0,6" Height="40" Click="NumLockToggle_Click" Background="{DynamicResource CardHover}" Foreground="{DynamicResource Text}" BorderThickness="0" />
+                                        <Button x:Name="ScrollLockButton" Content="📜  Scr Lock" Margin="0,4,6,0" Height="40" Click="ScrollLockToggle_Click" Background="{DynamicResource CardHover}" Foreground="{DynamicResource Text}" BorderThickness="0" />
+                                        <Button x:Name="CapsLockButton" Content="🔠  Caps Lock" Margin="4,4,4,0" Height="40" Click="CapsLockToggle_Click" Background="{DynamicResource CardHover}" Foreground="{DynamicResource Text}" BorderThickness="0" />
+                                        <Button x:Name="WinKeyLockButton" Content="⊞  Win Lock" Margin="6,4,0,0" Height="40" Click="WinKeyLockToggle_Click" Background="{DynamicResource CardHover}" Foreground="{DynamicResource Text}" BorderThickness="0" />
+                                        <Button x:Name="SwapWinFnButton" Content="⇄  Win-Fn" Margin="0,4,6,0" Height="40" Click="SwapWinFnToggle_Click" Background="{DynamicResource CardHover}" Foreground="{DynamicResource Text}" BorderThickness="0" />
+                                        <Button x:Name="FnKeyLockButton" Content="🔒  Fn Lock" Margin="4,4,4,0" Height="40" Click="FnKeyLockToggle_Click" Background="{DynamicResource CardHover}" Foreground="{DynamicResource Text}" BorderThickness="0" />
+                                        <Button x:Name="AirplaneButton" Content="✈  Airplane" Margin="6,4,0,0" Height="40" Click="AirplaneToggle_Click" Background="{DynamicResource CardHover}" Foreground="{DynamicResource Text}" BorderThickness="0" />
                                     </UniformGrid>
+                                    <Grid Margin="0,12,0,0">
+                                        <TextBlock Text="Blue light filter" Foreground="{DynamicResource TextMuted}" FontSize="12" />
+                                        <TextBlock x:Name="BlueLightText" Text="0" HorizontalAlignment="Right" Foreground="{DynamicResource Accent}" FontWeight="SemiBold" />
+                                    </Grid>
+                                    <Slider x:Name="BlueLightSlider" Minimum="0" Maximum="10" Value="0" TickFrequency="1" IsSnapToTickEnabled="True" ValueChanged="BlueLightChanged" />
                                 </StackPanel>
                             </Border>
                             <Border Style="{StaticResource StatusCard}" Margin="0,0,0,0">

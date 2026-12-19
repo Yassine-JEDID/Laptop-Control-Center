@@ -228,6 +228,29 @@ internal sealed class HardwarePipeClient : IDisposable
                         SetBytes(103, suppress, 0, 0, 247);
                         WriteBytes(2, 37, suppress);
                         return JsonResult(true);
+                    case "SET_CAMERA":
+                        var cameraEnabled = payload.GetProperty("enabled").GetBoolean() ? (byte)1 : (byte)0;
+                        WriteBytes(1, 6, cameraEnabled);
+                        SetBytes(34, cameraEnabled, 0, 0, 0);
+                        return JsonResult(true, new Dictionary<string, object> { ["enabled"] = cameraEnabled != 0 });
+                    case "SET_WIN_KEY_LOCK":
+                        return SetKeyboardOption(winKeyLocked: payload.GetProperty("locked").GetBoolean());
+                    case "SET_SWAP_WIN_FN":
+                        return SetKeyboardOption(swapWinFn: payload.GetProperty("swapped").GetBoolean());
+                    case "SET_FN_KEY_LOCK":
+                        return SetKeyboardOption(fnKeyLocked: payload.GetProperty("locked").GetBoolean());
+                    case "SET_AIRPLANE":
+                        var airplaneEnabled = payload.GetProperty("enabled").GetBoolean();
+                        var apByte = (byte)(airplaneEnabled ? 1 : 0);
+                        SetBytes(121, apByte, 0, 0, 0x1A);
+                        SetBytes(109, 0, 0, 0, 0);
+                        SetBytes(19, 1, 0, 0, 0);
+                        SetBytes(121, apByte, 0, 0, 0x1A);
+                        return JsonResult(true, new Dictionary<string, object> { ["enabled"] = airplaneEnabled });
+                    case "SET_BLUE_LIGHT":
+                        var blueLightLevel = (byte)Math.Clamp(payload.GetProperty("level").GetInt32(), 0, 10);
+                        WriteBytes(1, 34, blueLightLevel);
+                        return JsonResult(true, new Dictionary<string, object> { ["level"] = (int)blueLightLevel });
                     case "GET_FAN_STATUS":
                         var buffer = new byte[256];
                         GetDCHUDataBufferNative(12, buffer);
@@ -314,6 +337,14 @@ internal sealed class HardwarePipeClient : IDisposable
                         statusState["fan_mode"] = (int)ReadBytes(4, 5, 1)[0];
                         statusState["fan_offset"] = (int)ReadBytes(4, 7, 1)[0];
                         statusState["power_mode"] = (int)ReadBytes(1, 1, 1)[0];
+                        statusState["camera_enabled"] = ReadBytes(1, 6, 1)[0] != 0;
+                        var keyOptions = ReadBytes(1, 36, 3);
+                        statusState["fn_key_locked"] = keyOptions[0] == 1;
+                        statusState["win_key_locked"] = keyOptions[1] == 2;
+                        statusState["swap_win_fn"] = keyOptions[2] == 1;
+                        if (GetDCHUDataIntegerNative(70, out var airplaneState) >= 0)
+                            statusState["airplane_mode"] = (airplaneState & 1) != 0;
+                        statusState["blue_light_filter"] = Math.Clamp((int)ReadBytes(1, 34, 1)[0], 0, 10);
                         return JsonResult(true, new Dictionary<string, object> { ["state"] = statusState });
                     default:
                         return JsonResult(false, null, $"Unsupported native command: {cmd}");
@@ -326,6 +357,52 @@ internal sealed class HardwarePipeClient : IDisposable
                 return JsonResult(false, null, ex.Message);
             }
         }
+    }
+
+    private static JsonElement? SetKeyboardOption(
+        bool? fnKeyLocked = null,
+        bool? winKeyLocked = null,
+        bool? swapWinFn = null)
+    {
+        var keyStates = ReadBytes(1, 36, 3);
+        var fnLockByte = fnKeyLocked.HasValue
+            ? (byte)(fnKeyLocked.Value ? 1 : 2)
+            : (keyStates[0] is 1 or 2 ? keyStates[0] : (byte)2);
+        var winByte = winKeyLocked.HasValue
+            ? (byte)(winKeyLocked.Value ? 2 : 1)
+            : (keyStates[1] is 1 or 2 ? keyStates[1] : (byte)1);
+        var swapByte = swapWinFn.HasValue
+            ? (byte)(swapWinFn.Value ? 1 : 2)
+            : (keyStates[2] is 1 or 2 ? keyStates[2] : (byte)2);
+
+        var keyBuffer = new byte[256];
+        keyBuffer[0] = 0x19;
+        keyBuffer[1] = fnLockByte;
+        keyBuffer[2] = winByte;
+        keyBuffer[3] = swapByte;
+        var keyOutA = new byte[256];
+        var keyOutB = new byte[256];
+        var keyOutLen = 0;
+        var keyOutStatus = 0;
+        var keyRes = SetDCHUDataExNative(
+            4,
+            keyBuffer,
+            keyBuffer.Length,
+            keyOutA,
+            keyOutB,
+            keyOutA.Length,
+            ref keyOutLen,
+            ref keyOutStatus);
+        if (keyRes < 0)
+            return JsonResult(false, null, $"Keyboard option command failed ({keyRes})");
+
+        WriteBytes(1, 36, fnLockByte, winByte, swapByte);
+        return JsonResult(true, new Dictionary<string, object>
+        {
+            ["fn_key_locked"] = fnLockByte == 1,
+            ["win_key_locked"] = winByte == 2,
+            ["swap_win_fn"] = swapByte == 1
+        });
     }
 
     private static JsonElement? JsonResult(bool ok, object? data = null, string? error = null)

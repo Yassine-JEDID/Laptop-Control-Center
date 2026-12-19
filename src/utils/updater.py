@@ -14,19 +14,19 @@ import webbrowser
 from pathlib import Path
 from datetime import datetime, timezone
 
-# ── Config — paste your file IDs here ────────────────────────────────────────
-
-VERSION_FILE_ID   = "187PQpM1zk9mEWzYC8XH06qGKGQ3CbSok"
-INSTALLER_FILE_ID = "16QQaARDZ23LxL8a6VFBnWyuQ9ge0V8qH"
+GITHUB_REPO = "Yassine-JEDID/Laptop-Control-Center"
+GITHUB_LATEST_RELEASE_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
+GITHUB_RELEASES_PAGE = f"https://github.com/{GITHUB_REPO}/releases/latest"
 
 # How many hours between automatic checks
 CHECK_INTERVAL_HOURS = 6
 
 _SETTINGS = Path.home() / "Documents" / "ControlCenter" / "settings.json"
 
-# ── LOCAL VERSION (HARDCODED) ────────────────────────────────────────────────
+# ── LOCAL VERSION ────────────────────────────────────────────────────────────
 
-LOCAL_VERSION: float = 2.0
+LOCAL_VERSION: float = 2.3
+_LATEST_DOWNLOAD_URL: str = GITHUB_RELEASES_PAGE
 
 # ── Settings helpers (only for last check) ───────────────────────────────────
 
@@ -70,24 +70,35 @@ def is_check_due() -> bool:
     delta = datetime.now(timezone.utc) - last
     return delta.total_seconds() >= CHECK_INTERVAL_HOURS * 3600
 
-# ── Drive helpers ─────────────────────────────────────────────────────────────
+# ── GitHub Releases helpers ──────────────────────────────────────────────────
 
-def _drive_fetch_text(file_id: str) -> str:
+def _github_fetch_latest() -> tuple[float, str]:
     import urllib.request
-    url = f"https://drive.google.com/uc?export=download&id={file_id}&confirm=1"
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    req = urllib.request.Request(
+        GITHUB_LATEST_RELEASE_API,
+        headers={
+            "User-Agent": f"ControlCenter/{LOCAL_VERSION}",
+            "Accept": "application/vnd.github+json",
+        },
+    )
     with urllib.request.urlopen(req, timeout=8) as resp:
-        content = resp.read().decode("utf-8", errors="ignore").strip()
-    if content.lstrip().startswith("<"):
-        raise ValueError("Got HTML — make sure the file is shared publicly")
-    return content
+        data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+
+    tag = str(data.get("tag_name", "")).strip().lstrip("vV")
+    parts = tag.split(".")
+    version_num = float(".".join(parts[:2])) if len(parts) >= 2 else float(tag)
+    download_url = str(data.get("html_url") or GITHUB_RELEASES_PAGE)
+    for asset in data.get("assets") or []:
+        name = str(asset.get("name", ""))
+        url = asset.get("browser_download_url")
+        if name.lower().endswith(".exe") and url:
+            download_url = str(url)
+            break
+    return version_num, download_url
 
 
 def _installer_browser_url() -> str:
-    return (
-        f"https://drive.google.com/uc"
-        f"?export=download&id={INSTALLER_FILE_ID}&confirm=1"
-    )
+    return _LATEST_DOWNLOAD_URL
 
 # ── Core ─────────────────────────────────────────────────────────────────────
 
@@ -108,9 +119,9 @@ def check_for_updates(on_update_available=None, force=False):
             local = LOCAL_VERSION
             print(f"[UPDATE] Local version: {local}")
 
-            remote_str = _drive_fetch_text(VERSION_FILE_ID)
-            print(f"[UPDATE] Remote version string: {repr(remote_str)}")
-            remote = float(remote_str)
+            global _LATEST_DOWNLOAD_URL
+            remote, _LATEST_DOWNLOAD_URL = _github_fetch_latest()
+            print(f"[UPDATE] Remote version: {remote} ({_LATEST_DOWNLOAD_URL})")
 
             save_last_check()
             print(f"[UPDATE] Local v{local}  Remote v{remote}")
