@@ -38,6 +38,8 @@ internal sealed record AppState
     public bool FnKeyLocked { get; init; }
     public bool AirplaneMode { get; init; }
     public int BlueLightFilter { get; init; }
+    public int FullChargeRestoreLower { get; init; }
+    public int FullChargeRestoreUpper { get; init; }
     public bool BatteryChargeEnabled { get; init; }
     public int BatteryChargeLower { get; init; } = 70;
     public int BatteryChargeUpper { get; init; } = 80;
@@ -106,6 +108,8 @@ internal static class AppStateStore
             var fnKeyLocked = false;
             var airplaneMode = false;
             var blueLightFilter = 0;
+            var fullChargeRestoreLower = 0;
+            var fullChargeRestoreUpper = 0;
             var favoriteColors = Array.Empty<string>();
             var batteryChargeEnabled = false;
             var batteryChargeLower = 70;
@@ -149,6 +153,8 @@ internal static class AppStateStore
                 fnKeyLocked = ReadBool(settings, "fn_key_locked", fnKeyLocked);
                 airplaneMode = ReadBool(settings, "airplane_mode", airplaneMode);
                 blueLightFilter = ReadInt(settings, "blue_light_filter", blueLightFilter);
+                fullChargeRestoreLower = ReadInt(settings, "full_charge_restore_lower", fullChargeRestoreLower);
+                fullChargeRestoreUpper = ReadInt(settings, "full_charge_restore_upper", fullChargeRestoreUpper);
                 favoriteColors = ReadHexColors(settings, "favorite_colors", favoriteColors);
                 batteryChargeEnabled = ReadBool(settings, "battery_charge_enabled", batteryChargeEnabled);
                 batteryChargeLower = ReadInt(settings, "battery_charge_lower", batteryChargeLower);
@@ -205,6 +211,8 @@ internal static class AppStateStore
                 FnKeyLocked = fnKeyLocked,
                 AirplaneMode = airplaneMode,
                 BlueLightFilter = Math.Clamp(blueLightFilter, 0, 10),
+                FullChargeRestoreLower = fullChargeRestoreLower,
+                FullChargeRestoreUpper = fullChargeRestoreUpper,
                 FavoriteColors = favoriteColors
                 , BatteryChargeEnabled = batteryChargeEnabled
                 , BatteryChargeLower = batteryChargeLower
@@ -286,6 +294,8 @@ internal static class AppStateStore
             map["fn_key_locked"] = JsonSerializer.SerializeToElement(state.FnKeyLocked);
             map["airplane_mode"] = JsonSerializer.SerializeToElement(state.AirplaneMode);
             map["blue_light_filter"] = JsonSerializer.SerializeToElement(state.BlueLightFilter);
+            map["full_charge_restore_lower"] = JsonSerializer.SerializeToElement(state.FullChargeRestoreLower);
+            map["full_charge_restore_upper"] = JsonSerializer.SerializeToElement(state.FullChargeRestoreUpper);
             map["favorite_colors"] = JsonSerializer.SerializeToElement(state.FavoriteColors);
             map["battery_charge_enabled"] = JsonSerializer.SerializeToElement(state.BatteryChargeEnabled);
             map["battery_charge_lower"] = JsonSerializer.SerializeToElement(state.BatteryChargeLower);

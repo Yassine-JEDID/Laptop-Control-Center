@@ -12,7 +12,7 @@ Unicode True
 ; ── Metadata ────────────────────────────────────────────────
 !define ROOT_DIR        "${__FILEDIR__}\..\.."
 !define APP_NAME        "Control Center"
-!define APP_VERSION     "2.3"
+!define APP_VERSION     "2.4"
 !define APP_PUBLISHER   "YassineJEDID"
 !define APP_EXE         "ControlCenter.App.exe"
 !define INSTALL_DIR     "$PROGRAMFILES64\${APP_NAME}"
@@ -71,7 +71,7 @@ Section "!${APP_NAME} (required)" SecMain
   nsExec::ExecToLog 'sc delete ControlCenter'
 
   SetOutPath "$INSTDIR"
-  File /r "${ROOT_DIR}\artifacts\dist\ControlCenter-v2.3\*.*"
+  File /r "${ROOT_DIR}\artifacts\dist\ControlCenter-v2.4\*.*"
 
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 

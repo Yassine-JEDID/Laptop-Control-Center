@@ -51,6 +51,7 @@ internal static class Program
             var startInTray = args.Any(arg => string.Equals(arg, "--tray", StringComparison.OrdinalIgnoreCase));
             if (startInTray)
             {
+                new System.Windows.Interop.WindowInteropHelper(window).EnsureHandle();
                 app.Run();
                 return 0;
             }

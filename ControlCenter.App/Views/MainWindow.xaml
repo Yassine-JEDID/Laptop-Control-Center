@@ -362,6 +362,9 @@
                                         <Button x:Name="SwapWinFnButton" Content="⇄  Win-Fn" Margin="0,4,6,0" Height="40" Click="SwapWinFnToggle_Click" Background="{DynamicResource CardHover}" Foreground="{DynamicResource Text}" BorderThickness="0" />
                                         <Button x:Name="FnKeyLockButton" Content="🔒  Fn Lock" Margin="4,4,4,0" Height="40" Click="FnKeyLockToggle_Click" Background="{DynamicResource CardHover}" Foreground="{DynamicResource Text}" BorderThickness="0" />
                                         <Button x:Name="AirplaneButton" Content="✈  Airplane" Margin="6,4,0,0" Height="40" Click="AirplaneToggle_Click" Background="{DynamicResource CardHover}" Foreground="{DynamicResource Text}" BorderThickness="0" />
+                                        <Button x:Name="WifiResetButton" Content="📶  Wi-Fi Reset" Margin="0,4,6,0" Height="40" Click="WifiReset_Click" Background="{DynamicResource CardHover}" Foreground="{DynamicResource Text}" BorderThickness="0" />
+                                        <Button x:Name="AdGuardDnsButton" Content="🛡  AdGuard DNS" Margin="4,4,4,0" Height="40" Click="AdGuardDnsToggle_Click" Background="{DynamicResource CardHover}" Foreground="{DynamicResource Text}" BorderThickness="0" />
+                                        <Button x:Name="FullChargeOnceButton" Content="🔋  Full Charge 1×" Margin="6,4,0,0" Height="40" Click="FullChargeOnceToggle_Click" Background="{DynamicResource CardHover}" Foreground="{DynamicResource Text}" BorderThickness="0" />
                                     </UniformGrid>
                                     <Grid Margin="0,12,0,0">
                                         <TextBlock Text="Blue light filter" Foreground="{DynamicResource TextMuted}" FontSize="12" />
@@ -658,6 +661,7 @@
                             <RowDefinition Height="Auto" />
                             <RowDefinition Height="Auto" />
                             <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
                         </Grid.RowDefinitions>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
@@ -730,7 +734,22 @@
                                 <CheckBox x:Name="TouchpadCheck" Content="Touchpad" Margin="0,8,0,8" Foreground="{DynamicResource Text}" Checked="TouchpadChanged" Unchecked="TouchpadChanged" />
                             </StackPanel>
                         </Border>
-                        <Border Grid.Row="2" Grid.ColumnSpan="2" Style="{StaticResource StatusCard}">
+                        <Border Grid.Row="2" Grid.ColumnSpan="2" Style="{StaticResource StatusCard}" Margin="0,0,0,16">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel>
+                                    <TextBlock Text="Stock Clevo software" Foreground="{DynamicResource Text}" FontSize="20" FontWeight="SemiBold" />
+                                    <TextBlock x:Name="StockSoftwareStatusText" Text="Scanning installed stock components…" Margin="0,8,0,0" Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap" />
+                                </StackPanel>
+                                <Button x:Name="RemoveStockSoftwareButton" Grid.Column="1" Content="Remove stock software" Width="190" Height="42"
+                                        Click="RemoveStockSoftware_Click" IsEnabled="False"
+                                        Background="{DynamicResource CardHover}" Foreground="{DynamicResource Text}" BorderThickness="0" />
+                            </Grid>
+                        </Border>
+                        <Border Grid.Row="3" Grid.ColumnSpan="2" Style="{StaticResource StatusCard}">
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />

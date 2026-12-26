@@ -25,7 +25,7 @@ _SETTINGS = Path.home() / "Documents" / "ControlCenter" / "settings.json"
 
 # ── LOCAL VERSION ────────────────────────────────────────────────────────────
 
-LOCAL_VERSION: float = 2.3
+LOCAL_VERSION: float = 2.4
 _LATEST_DOWNLOAD_URL: str = GITHUB_RELEASES_PAGE
 
 # ── Settings helpers (only for last check) ───────────────────────────────────

@@ -30,6 +30,9 @@ public partial class MainWindow : Window
     private const int FnEventPrevEffect = 0x83;     // Fn + Numpad /
     private const int FnEventToggleWindow = 0x95;   // Fn + Esc
     private const int FnEventNextEffect = 0x9F;     // Fn + Numpad *
+    private const int FnEventTouchpadToggle = 0x5D; // Fn + F1
+    private const int FnEventCameraOff = 0xF6;
+    private const int FnEventCameraOn = 0xF7;
     private const byte VkCapital = 0x14;
     private const byte VkNumLock = 0x90;
     private const byte VkScroll = 0x91;
@@ -88,6 +91,10 @@ public partial class MainWindow : Window
     private delegate IntPtr LowLevelKeyboardProc(int nCode, IntPtr wParam, IntPtr lParam);
     private LowLevelKeyboardProc? _keyboardHookProc;
     private IntPtr _keyboardHookHandle;
+    private OsdWindow? _osdWindow;
+    private bool _adGuardDnsEnabled;
+    private bool _adGuardDnsBusy;
+    private bool _wifiResetInProgress;
     private bool _systemTelemetryPollInProgress;
     private bool _draggingBatteryRange;
     private bool _draggingBatteryLower;
@@ -248,6 +255,7 @@ public partial class MainWindow : Window
             InitializeColorWheel();
             _state = AppStateStore.Load();
             SystemEvents.UserPreferenceChanged += SystemThemePreferenceChanged;
+            SystemEvents.PowerModeChanged += SystemPowerModeChanged;
 
         _connectionTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
         _connectionTimer.Tick += (_, _) =>
@@ -262,7 +270,10 @@ public partial class MainWindow : Window
         };
         _fnHotkeyTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
         _fnHotkeyTimer.Tick += (_, _) => _ = PollFnHotkeysAsync();
-        _fnHotkeyTimer.Start();
+        AcpiHotkeyListener.EventReceived += OnAcpiHotkeyEvent;
+        AcpiHotkeyListener.Start();
+        if (!AcpiHotkeyListener.IsListening)
+            _fnHotkeyTimer.Start();
         _effectTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(20) };
         _effectTimer.Tick += (_, _) => RenderEffect();
         _saveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
@@ -295,6 +306,8 @@ public partial class MainWindow : Window
         RefreshFavoriteColors();
         SelectKeyboard();
         _ = InitializeHardwareAsync();
+        _ = RefreshAdGuardDnsStateAsync();
+        _ = RefreshStockSoftwareStatusAsync();
         }
         catch (Exception ex)
         {
@@ -596,6 +609,8 @@ public partial class MainWindow : Window
         }
 
         UpdateBatteryLimitMarkers();
+        if (battery.OnAc == false && _state.FullChargeRestoreUpper > 0)
+            RestoreFullChargeLimit("charger unplugged");
         BatteryStatusText.Text = battery.IsCharging
             ? "Charging"
             : battery.OnAc switch
@@ -1213,7 +1228,7 @@ public partial class MainWindow : Window
     private static HttpClient CreateUpdateHttpClient()
     {
         var client = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("ControlCenter/2.3");
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("ControlCenter/2.4");
         client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
         return client;
     }
@@ -1244,6 +1259,23 @@ public partial class MainWindow : Window
     {
         if (_state.ThemeMode == "system")
             Dispatcher.BeginInvoke(new Action(ApplyTheme));
+    }
+
+    private void SystemPowerModeChanged(object sender, PowerModeChangedEventArgs e)
+    {
+        if (e.Mode == PowerModes.Resume)
+        {
+            AcpiHotkeyListener.Restart();
+            return;
+        }
+        if (e.Mode == PowerModes.StatusChange && _state.FullChargeRestoreUpper > 0)
+        {
+            _ = Task.Run(() => SystemTelemetry.ReadBattery()).ContinueWith(t =>
+            {
+                if (t.IsCompletedSuccessfully && t.Result?.OnAc == false)
+                    Dispatcher.BeginInvoke(() => RestoreFullChargeLimit("charger unplugged"));
+            });
+        }
     }
 
     private void UpdateBrightnessCursor()
@@ -2238,8 +2270,11 @@ public partial class MainWindow : Window
                 {
                     BatteryChargeEnabled = true,
                     BatteryChargeLower = lower,
-                    BatteryChargeUpper = upper
+                    BatteryChargeUpper = upper,
+                    FullChargeRestoreLower = 0,
+                    FullChargeRestoreUpper = 0
                 };
+                UpdateQuickToggleIndicators(force: true);
                 QueueSave();
                 AppStateStore.UpdateSettings(_state);
                 var limitsMatchCurrentValues =
@@ -2679,13 +2714,205 @@ public partial class MainWindow : Window
         SetToggleButtonVisual(SwapWinFnButton, _state.SwapWinFn);
         SetToggleButtonVisual(FnKeyLockButton, _state.FnKeyLocked);
         SetToggleButtonVisual(AirplaneButton, _state.AirplaneMode);
+        SetToggleButtonVisual(AdGuardDnsButton, _adGuardDnsEnabled);
+        SetToggleButtonVisual(FullChargeOnceButton, _state.FullChargeRestoreUpper > 0);
         UpdateLockKeyIndicators(force);
+    }
+
+    private async Task RefreshAdGuardDnsStateAsync()
+    {
+        var enabled = await Task.Run(AdGuardDnsService.IsEnabled);
+        _adGuardDnsEnabled = enabled;
+        SetToggleButtonVisual(AdGuardDnsButton, enabled);
+    }
+
+    private async void WifiReset_Click(object sender, RoutedEventArgs e)
+    {
+        if (_wifiResetInProgress) return;
+        _wifiResetInProgress = true;
+        WifiResetButton.IsEnabled = false;
+        ConnectionStatusPanel.Visibility = Visibility.Visible;
+        ConnectionText.Text = "Resetting Wi-Fi adapter…";
+        ShowOsd("📶", "Resetting Wi-Fi…");
+
+        try
+        {
+            var (ok, message) = await Task.Run(WifiResetService.ResetWifiAdapter);
+            ConnectionText.Text = message;
+            ShowOsd("📶", ok ? "Wi-Fi Reset Complete" : "Wi-Fi Reset Failed");
+            if (ok && _adGuardDnsEnabled)
+                _ = Task.Run(AdGuardDnsService.Enable);
+        }
+        finally
+        {
+            WifiResetButton.IsEnabled = true;
+            _wifiResetInProgress = false;
+        }
+    }
+
+    private async void AdGuardDnsToggle_Click(object sender, RoutedEventArgs e)
+    {
+        if (_adGuardDnsBusy) return;
+        _adGuardDnsBusy = true;
+        AdGuardDnsButton.IsEnabled = false;
+        var enable = !_adGuardDnsEnabled;
+
+        try
+        {
+            await Task.Run(() =>
+            {
+                if (enable)
+                    AdGuardDnsService.Enable();
+                else
+                    AdGuardDnsService.Disable();
+            });
+            _adGuardDnsEnabled = await Task.Run(AdGuardDnsService.IsEnabled);
+            SetToggleButtonVisual(AdGuardDnsButton, _adGuardDnsEnabled);
+            ConnectionStatusPanel.Visibility = Visibility.Visible;
+            ConnectionText.Text = _adGuardDnsEnabled ? "AdGuard DNS enabled" : "Automatic DNS restored";
+            ShowOsd("🛡", _adGuardDnsEnabled ? "AdGuard DNS On" : "AdGuard DNS Off");
+        }
+        finally
+        {
+            AdGuardDnsButton.IsEnabled = true;
+            _adGuardDnsBusy = false;
+        }
+    }
+
+    private void FullChargeOnceToggle_Click(object sender, RoutedEventArgs e)
+    {
+        if (_state.FullChargeRestoreUpper > 0)
+        {
+            RestoreFullChargeLimit("manual toggle");
+            return;
+        }
+
+        var currentLower = Math.Clamp(_state.BatteryChargeLower, 20, 95);
+        var currentUpper = Math.Clamp(_state.BatteryChargeUpper, 30, 100);
+        if (_state.BatteryChargeEnabled && currentUpper >= 100)
+        {
+            ConnectionStatusPanel.Visibility = Visibility.Visible;
+            ConnectionText.Text = "Battery charge limit is already 100%";
+            ShowOsd("🔋", "Already at 100%");
+            return;
+        }
+
+        _state = _state with
+        {
+            FullChargeRestoreLower = currentLower,
+            FullChargeRestoreUpper = currentUpper,
+            BatteryChargeEnabled = true,
+            BatteryChargeLower = 95,
+            BatteryChargeUpper = 100
+        };
+        ApplyBatteryLimitUiAndHardware(95, 100, $"Full charge once active (restores {currentLower}%–{currentUpper}% on unplug)");
+        ShowOsd("🔋", "Full Charge Once On");
+    }
+
+    private void RestoreFullChargeLimit(string reason)
+    {
+        var restoreLower = Math.Clamp(_state.FullChargeRestoreLower, 20, 95);
+        var restoreUpper = Math.Clamp(_state.FullChargeRestoreUpper, 30, 100);
+        if (restoreUpper <= 0) return;
+
+        _state = _state with
+        {
+            FullChargeRestoreLower = 0,
+            FullChargeRestoreUpper = 0,
+            BatteryChargeEnabled = true,
+            BatteryChargeLower = restoreLower,
+            BatteryChargeUpper = restoreUpper
+        };
+        ApplyBatteryLimitUiAndHardware(restoreLower, restoreUpper, $"Charge limit restored to {restoreLower}%–{restoreUpper}% ({reason})");
+        ShowOsd("🔋", $"Limit Restored ({restoreUpper}%)");
+    }
+
+    private void ApplyBatteryLimitUiAndHardware(int lower, int upper, string statusMessage)
+    {
+        _syncingBatteryLimits = true;
+        try
+        {
+            BatteryLowerSlider.Value = lower;
+            BatteryUpperSlider.Value = upper;
+        }
+        finally
+        {
+            _syncingBatteryLimits = false;
+        }
+        _batteryLimitsDirty = false;
+        _batteryApplyTimer.Stop();
+        UpdateBatteryLimitMarkers();
+        BatteryLimitApplyText.Text = $"Applied {lower}%–{upper}%";
+        UpdateQuickToggleIndicators(force: true);
+        QueueSave();
+        AppStateStore.UpdateSettings(_state);
+        SendHardwareCommand(new { cmd = "SET_BATTERY_CHARGE_LIMIT", lower, upper }, statusMessage);
     }
 
     private void SetToggleButtonVisual(System.Windows.Controls.Button button, bool active)
     {
         button.Background = (System.Windows.Media.Brush)FindResource(active ? "Accent" : "CardHover");
         button.Foreground = (System.Windows.Media.Brush)FindResource(active ? "AccentText" : "Text");
+    }
+
+    private async Task RefreshStockSoftwareStatusAsync()
+    {
+        var items = await Task.Run(StockSoftwareService.Detect);
+        var removable = items.Where(i => i.Removable).ToList();
+        if (removable.Count == 0)
+        {
+            StockSoftwareStatusText.Text = "No active stock Clevo Control Center services or apps found. AcpiBridge & keyboard filter drivers are kept untouched.";
+            RemoveStockSoftwareButton.IsEnabled = false;
+            return;
+        }
+
+        StockSoftwareStatusText.Text = string.Join(" · ", removable.Select(i => $"{i.Title} ({i.Detail})"));
+        RemoveStockSoftwareButton.IsEnabled = true;
+    }
+
+    private async void RemoveStockSoftware_Click(object sender, RoutedEventArgs e)
+    {
+        var items = await Task.Run(StockSoftwareService.Detect);
+        var removable = items.Where(i => i.Removable).ToList();
+        if (removable.Count == 0)
+        {
+            await RefreshStockSoftwareStatusAsync();
+            return;
+        }
+
+        var summary = string.Join(Environment.NewLine, removable.Select(i => $"• {i.Title}: {i.Detail}"));
+        var confirm = System.Windows.MessageBox.Show(
+            this,
+            $"Remove the following stock Clevo Control Center components?{Environment.NewLine}{Environment.NewLine}{summary}{Environment.NewLine}{Environment.NewLine}AcpiBridge.sys and keyboard/touchpad filter drivers will NOT be touched, and leftover files are moved to the Recycle Bin.",
+            "Remove stock Clevo software",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Question);
+        if (confirm != MessageBoxResult.Yes) return;
+
+        RemoveStockSoftwareButton.IsEnabled = false;
+        StockSoftwareStatusText.Text = "Removing stock Clevo software…";
+
+        var (removed, errors) = await Task.Run(StockSoftwareService.RemoveAll);
+        await RefreshStockSoftwareStatusAsync();
+
+        if (errors.Count > 0)
+        {
+            System.Windows.MessageBox.Show(
+                this,
+                $"Removed {removed} item(s), with errors:{Environment.NewLine}{string.Join(Environment.NewLine, errors)}",
+                "Stock software cleanup",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+        }
+        else
+        {
+            System.Windows.MessageBox.Show(
+                this,
+                $"Removed {removed} stock Clevo component(s). Control Center will continue handling Fn hotkeys and hardware controls directly.",
+                "Stock software cleanup",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+        }
     }
 
     private async void CheckUpdates_Click(object sender, RoutedEventArgs e)
@@ -2712,7 +2939,7 @@ public partial class MainWindow : Window
             if (!Version.TryParse(normalizedTag, out var latestVersion))
                 throw new InvalidDataException($"Invalid GitHub release tag: '{tagName}'.");
 
-            var currentVersion = Assembly.GetExecutingAssembly().GetName().Version ?? new Version(2, 3, 0);
+            var currentVersion = Assembly.GetExecutingAssembly().GetName().Version ?? new Version(2, 4, 0);
             var normalizedCurrent = new Version(currentVersion.Major, currentVersion.Minor, Math.Max(0, currentVersion.Build));
             var normalizedLatest = new Version(latestVersion.Major, latestVersion.Minor, Math.Max(0, latestVersion.Build));
             if (normalizedLatest <= normalizedCurrent)
@@ -2893,8 +3120,23 @@ public partial class MainWindow : Window
         Hide();
     }
 
+    private void OnAcpiHotkeyEvent(int code)
+    {
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (_fnHotkeyTimer.IsEnabled)
+                _fnHotkeyTimer.Stop();
+            HandleFnEvent(code);
+        });
+    }
+
     private async Task PollFnHotkeysAsync()
     {
+        if (AcpiHotkeyListener.IsListening)
+        {
+            _fnHotkeyTimer.Stop();
+            return;
+        }
         if (_fnPollInProgress) return;
 
         _fnPollInProgress = true;
@@ -2955,18 +3197,38 @@ public partial class MainWindow : Window
         {
             case FnEventNextEffect:
                 CycleEffect(1);
+                ShowEffectOsd(_activeEffect);
                 break;
             case FnEventPrevEffect:
                 CycleEffect(-1);
+                ShowEffectOsd(_activeEffect);
                 break;
             case FnEventBrightnessUp:
                 AdjustBrightness(20);
+                ShowOsd("☀", "Keyboard Brightness", (int)Math.Round(_state.Brightness / 255.0 * 100));
                 break;
             case FnEventBrightnessDown:
                 AdjustBrightness(-20);
+                ShowOsd("☀", "Keyboard Brightness", (int)Math.Round(_state.Brightness / 255.0 * 100));
                 break;
             case FnEventToggleWindow:
                 ToggleWindowVisibility();
+                break;
+            case FnEventTouchpadToggle:
+                _state = _state with { TouchpadEnabled = !_state.TouchpadEnabled };
+                _syncingHardwareState = true;
+                try { TouchpadCheck.IsChecked = _state.TouchpadEnabled; }
+                finally { _syncingHardwareState = false; }
+                UpdateQuickToggleIndicators(force: true);
+                QueueSave();
+                ShowOsd("🖱", _state.TouchpadEnabled ? "Touch Pad On" : "Touch Pad Off");
+                break;
+            case FnEventCameraOff:
+            case FnEventCameraOn:
+                _state = _state with { CameraEnabled = fnEvent == FnEventCameraOn };
+                UpdateQuickToggleIndicators(force: true);
+                QueueSave();
+                ShowOsd("📷", _state.CameraEnabled ? "Camera On" : "Camera Off");
                 break;
         }
     }
@@ -2995,7 +3257,10 @@ public partial class MainWindow : Window
         Show();
         if (WindowState == WindowState.Minimized)
             WindowState = WindowState.Normal;
+        Topmost = true;
         Activate();
+        Topmost = false;
+        Focus();
         UpdateLockKeyIndicators(force: true);
         _ = PollSystemTelemetryAsync();
         _ = PollStatusAsync();
@@ -3017,14 +3282,51 @@ public partial class MainWindow : Window
         {
             var vkCode = Marshal.ReadInt32(lParam);
             if (vkCode is VkCapital or VkNumLock or VkScroll)
-                Dispatcher.BeginInvoke(() => UpdateLockKeyIndicators(force: true));
+            {
+                Dispatcher.BeginInvoke(() =>
+                {
+                    UpdateLockKeyIndicators(force: true);
+                    var (icon, label, active) = vkCode switch
+                    {
+                        VkNumLock => ("🔢", "Num Lock", IsKeyToggled(VkNumLock)),
+                        VkScroll => ("📜", "Scr Lock", IsKeyToggled(VkScroll)),
+                        _ => ("🔠", "Caps Lock", IsKeyToggled(VkCapital))
+                    };
+                    ShowOsd(icon, $"{label} {(active ? "On" : "Off")}");
+                });
+            }
         }
 
         return CallNextHookEx(_keyboardHookHandle, nCode, wParam, lParam);
     }
 
+    private void ShowEffectOsd(string effect)
+    {
+        var (icon, name) = effect switch
+        {
+            "screen_sync" => ("📺", "Screen Sync"),
+            "screen_sweep" => ("↔", "Screen Sweep"),
+            "wave_rgb" => ("🌈", "RGB Wave"),
+            "breathing" => ("💨", "Breathing"),
+            "fire" => ("🔥", "Fire"),
+            "ocean" => ("🌊", "Ocean"),
+            "random_flash" => ("✨", "Random Flash"),
+            _ => ("⬛", "Static")
+        };
+        ShowOsd(icon, name);
+    }
+
+    private void ShowOsd(string icon, string text, int? percent = null)
+    {
+        _osdWindow ??= new OsdWindow();
+        var accentColor = System.Windows.Media.Color.FromRgb(_state.AccentR, _state.AccentG, _state.AccentB);
+        _osdWindow.ShowOsd(icon, text, percent, accentColor);
+    }
+
     protected override void OnClosed(EventArgs e)
     {
+        _osdWindow?.ShutdownOsd();
+        _osdWindow = null;
         if (_state.BlueLightFilter > 0)
             ApplyBlueLightGamma(0);
         if (_state.FanMode == 6)
@@ -3036,6 +3338,9 @@ public partial class MainWindow : Window
         }
         _keyboardHookProc = null;
         _fnHotkeyTimer.Stop();
+        AcpiHotkeyListener.EventReceived -= OnAcpiHotkeyEvent;
+        AcpiHotkeyListener.Shutdown();
+        SystemEvents.PowerModeChanged -= SystemPowerModeChanged;
         _effectTimer.Stop();
         _connectionTimer.Stop();
         _systemTelemetryTimer.Stop();
