@@ -24,6 +24,11 @@ internal static class SystemTelemetry
     private static Computer? _lhmComputer;
     private static IHardware? _lhmCpu;
     private static ISensor? _lhmCpuPackagePower;
+    private static readonly object PdhLock = new();
+    private static bool _pdhAttempted;
+    private static IntPtr _pdhQuery;
+    private static IntPtr _pdhCpuPowerCounter;
+    private static bool _pdhPrimed;
     private static readonly object NvmlLock = new();
     private static bool _nvmlAttempted;
     private static IntPtr _nvmlLibrary;
@@ -37,6 +42,14 @@ internal static class SystemTelemetry
 
     private const int ProcessorInformation = 11;
     private const uint GraphicsClock = 0;
+    private const uint PdhFmtDouble = 0x00000200;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PdhFmtCounterValue
+    {
+        public uint CStatus;
+        public double DoubleValue;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct NativeFileTime
@@ -137,10 +150,29 @@ internal static class SystemTelemetry
         [Out] ProcessorPowerInformation[] outputBuffer,
         uint outputBufferLength);
 
+    [DllImport("pdh.dll", CharSet = CharSet.Unicode)]
+    private static extern int PdhOpenQueryW(string? szDataSource, IntPtr dwUserData, out IntPtr phQuery);
+
+    [DllImport("pdh.dll", CharSet = CharSet.Unicode)]
+    private static extern int PdhAddEnglishCounterW(IntPtr hQuery, string szFullCounterPath, IntPtr dwUserData, out IntPtr phCounter);
+
+    [DllImport("pdh.dll")]
+    private static extern int PdhCollectQueryData(IntPtr hQuery);
+
+    [DllImport("pdh.dll")]
+    private static extern int PdhGetFormattedCounterValue(IntPtr hCounter, uint dwFormat, out uint lpdwType, out PdhFmtCounterValue pValue);
+
+    [DllImport("pdh.dll")]
+    private static extern int PdhCloseQuery(IntPtr hQuery);
+
     public static string ReadCpuName() => CachedCpuName;
 
     public static double? ReadCpuPowerWatts()
     {
+        var pdhWatts = ReadCpuPowerFromPdh();
+        if (pdhWatts is not null)
+            return pdhWatts;
+
         lock (LhmLock)
         {
             if (!_lhmAttempted)
@@ -184,8 +216,76 @@ internal static class SystemTelemetry
         }
     }
 
+    private static double? ReadCpuPowerFromPdh()
+    {
+        lock (PdhLock)
+        {
+            if (!_pdhAttempted)
+            {
+                _pdhAttempted = true;
+                try
+                {
+                    if (PdhOpenQueryW(null, IntPtr.Zero, out _pdhQuery) == 0 && _pdhQuery != IntPtr.Zero)
+                    {
+                        if (PdhAddEnglishCounterW(_pdhQuery, @"\Energy Meter(RAPL_Package0_PKG)\Power", IntPtr.Zero, out _pdhCpuPowerCounter) == 0 &&
+                            _pdhCpuPowerCounter != IntPtr.Zero)
+                        {
+                            _pdhPrimed = PdhCollectQueryData(_pdhQuery) == 0;
+                        }
+                        else
+                        {
+                            PdhCloseQuery(_pdhQuery);
+                            _pdhQuery = IntPtr.Zero;
+                            _pdhCpuPowerCounter = IntPtr.Zero;
+                        }
+                    }
+                }
+                catch
+                {
+                    _pdhQuery = IntPtr.Zero;
+                    _pdhCpuPowerCounter = IntPtr.Zero;
+                }
+            }
+
+            if (_pdhQuery == IntPtr.Zero || _pdhCpuPowerCounter == IntPtr.Zero)
+                return null;
+
+            try
+            {
+                if (PdhCollectQueryData(_pdhQuery) != 0)
+                    return null;
+                if (!_pdhPrimed)
+                {
+                    _pdhPrimed = true;
+                    return null;
+                }
+                if (PdhGetFormattedCounterValue(_pdhCpuPowerCounter, PdhFmtDouble, out _, out var val) == 0 &&
+                    val.CStatus == 0 &&
+                    val.DoubleValue >= 0)
+                {
+                    return Math.Round(val.DoubleValue / 1000.0, 1);
+                }
+            }
+            catch
+            {
+            }
+
+            return null;
+        }
+    }
+
     public static void Shutdown()
     {
+        lock (PdhLock)
+        {
+            if (_pdhQuery != IntPtr.Zero)
+            {
+                try { PdhCloseQuery(_pdhQuery); } catch { }
+                _pdhQuery = IntPtr.Zero;
+                _pdhCpuPowerCounter = IntPtr.Zero;
+                _pdhPrimed = false;
+            }
+        }
         lock (LhmLock)
         {
             try

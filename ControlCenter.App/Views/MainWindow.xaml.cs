@@ -61,6 +61,7 @@ public partial class MainWindow : Window
     private static readonly HttpClient UpdateHttpClient = CreateUpdateHttpClient();
     private const string StartupRegistryPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string StartupRegistryValue = "LaptopControlCenter";
+    private const string StartupTaskName = "LaptopControlCenter";
     private const string GithubLatestReleaseApiUrl = "https://api.github.com/repos/Yassine-JEDID/Laptop-Control-Center/releases/latest";
     private const string GithubReleasesPageUrl = "https://github.com/Yassine-JEDID/Laptop-Control-Center/releases/latest";
     private AppState _state;
@@ -251,6 +252,7 @@ public partial class MainWindow : Window
         try
         {
             InitializeComponent();
+            RgbEngineClient.Init();
             LoadApplicationIcon();
             InitializeColorWheel();
             _state = AppStateStore.Load();
@@ -268,7 +270,7 @@ public partial class MainWindow : Window
         {
             if (IsVisible) _ = PollRgbStatusAsync();
         };
-        _fnHotkeyTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
+        _fnHotkeyTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
         _fnHotkeyTimer.Tick += (_, _) => _ = PollFnHotkeysAsync();
         AcpiHotkeyListener.EventReceived += OnAcpiHotkeyEvent;
         AcpiHotkeyListener.Start();
@@ -354,6 +356,12 @@ public partial class MainWindow : Window
         FanOffsetText.Text = $"+{_state.FanOffset}%";
         SleepTimerText.Text = _state.SleepTimer == 0 ? "Off" : $"{_state.SleepTimer}s";
 
+        RgbEngineClient.SetColor(_state.R, _state.G, _state.B, persist: false);
+        RgbEngineClient.SetSpeed(_state.Speed);
+        RgbEngineClient.SetBrightness((byte)_state.Brightness, persist: false);
+        RgbEngineClient.SetEnabled(_state.RgbEnabled);
+        RgbEngineClient.SetEffect(_state.Effect);
+
         if (_state.Effect == "breathing")
             StartBreathing();
         else if (_state.Effect is "wave_rgb" or "fire" or "ocean" or "random_flash")
@@ -397,9 +405,9 @@ public partial class MainWindow : Window
     private async Task InitializeHardwareAsync()
     {
         await ApplyRestoredHardwareStateAsync();
-        _connectionTimer.Start();
-        _systemTelemetryTimer.Start();
-        _ = PollSystemTelemetryAsync();
+        SetUiPollingActive(IsVisible);
+        if (IsVisible)
+            _ = PollSystemTelemetryAsync();
         await PollStatusAsync();
     }
 
@@ -435,8 +443,19 @@ public partial class MainWindow : Window
 
     private async Task PollStatusAsync()
     {
+        var visible = IsVisible;
+        if (!visible && _state.FanMode != 6)
+            return;
+
         await Task.Run(() =>
         {
+            if (!visible)
+            {
+                var bgFan = _pipe.Send(new { cmd = "GET_FAN_STATUS" });
+                Dispatcher.BeginInvoke(() => ApplyBackgroundFanStatus(bgFan));
+                return;
+            }
+
             var ping = _pipe.Send(new { cmd = "PING" });
             var status = _pipe.Send(new { cmd = "GET_STATUS" });
             var fan = _pipe.Send(new { cmd = "GET_FAN_STATUS" });
@@ -444,6 +463,19 @@ public partial class MainWindow : Window
             var battery = _pipe.Send(new { cmd = "GET_BATTERY_CHARGE_LIMIT" });
             Dispatcher.BeginInvoke(() => ReadStatus(ping, status, fan, power, battery));
         });
+    }
+
+    private void ApplyBackgroundFanStatus(JsonElement? fan)
+    {
+        if (fan is JsonElement fanJson && fanJson.TryGetProperty("data", out var fanData))
+        {
+            var cpuTemp = ReadInt(fanData, "cpu_temp", -1);
+            var gpuTemp = ReadInt(fanData, "gpu_temp", -1);
+            if (IsValidTemperature(cpuTemp)) _lastCpuTemp = cpuTemp;
+            if (IsValidTemperature(gpuTemp)) _lastGpuTemp = gpuTemp;
+            if (_state.FanMode == 6)
+                ApplySoftwareFanCurves();
+        }
     }
 
     private async Task PollRgbStatusAsync()
@@ -1228,7 +1260,7 @@ public partial class MainWindow : Window
     private static HttpClient CreateUpdateHttpClient()
     {
         var client = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("ControlCenter/2.4");
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("ControlCenter/3.0");
         client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
         return client;
     }
@@ -1688,7 +1720,9 @@ public partial class MainWindow : Window
         UpdateEffectSelection();
         UpdateRgbPowerSelection(true);
         QueueSave();
-        if (keepBreathing)
+        if (RgbEngineClient.IsAvailable)
+            RgbEngineClient.SetColor(r, g, b, !keepBreathing);
+        else if (keepBreathing)
             RenderEffect();
         else
             _ = Task.Run(() => _pipe.Send(new { cmd = "SET_RGB", r, g, b }));
@@ -1704,7 +1738,10 @@ public partial class MainWindow : Window
         _state = _state with { Brightness = value };
         _lastWrittenAppBrightness = value;
         QueueSave();
-        _ = Task.Run(() => _pipe.Send(new { cmd = "SET_BRIGHTNESS", value }));
+        if (RgbEngineClient.IsAvailable)
+            _ = Task.Run(() => RgbEngineClient.SetBrightness((byte)value, persist: true));
+        else
+            _ = Task.Run(() => _pipe.Send(new { cmd = "SET_BRIGHTNESS", value }));
     }
 
     private void SpeedChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -1713,6 +1750,7 @@ public partial class MainWindow : Window
         var value = Math.Round(SpeedSlider.Value, 2);
         SpeedText.Text = $"{value / 1.5:0.0}×";
         _state = _state with { Speed = value };
+        RgbEngineClient.SetSpeed(value);
         var speeds = new Dictionary<string, double>(_state.EffectSpeeds, StringComparer.OrdinalIgnoreCase)
         {
             [_activeEffect] = value
@@ -1747,6 +1785,7 @@ public partial class MainWindow : Window
         UpdateEffectSelection();
         QueueSave();
 
+        RgbEngineClient.SetSpeed(_state.Speed);
         if (effect is "breathing" or "wave_rgb" or "fire" or "ocean" or "random_flash")
             StartEffect(effect);
         else if (effect is "screen_sync" or "screen_sweep")
@@ -1756,7 +1795,15 @@ public partial class MainWindow : Window
             var r = _state.R;
             var g = _state.G;
             var b = _state.B;
-            _ = Task.Run(() => _pipe.Send(new { cmd = "SET_RGB", r, g, b }));
+            if (RgbEngineClient.IsAvailable)
+            {
+                RgbEngineClient.SetColor(r, g, b, persist: false);
+                RgbEngineClient.SetEffect("static");
+            }
+            else
+            {
+                _ = Task.Run(() => _pipe.Send(new { cmd = "SET_RGB", r, g, b }));
+            }
         }
         else
         {
@@ -1771,7 +1818,9 @@ public partial class MainWindow : Window
         _breathingLevel = effect == "random_flash" ? 0 : 1;
         _needsRgbModeInit = true;
         UpdateBreathingIntensityCursor();
-        _effectTimer.Start();
+        RgbEngineClient.SetEffect(effect);
+        if (IsVisible)
+            _effectTimer.Start();
     }
 
     private void StartScreenEffect(string effect)
@@ -1785,7 +1834,9 @@ public partial class MainWindow : Window
         _lastScreenTickSeconds = 0;
         _lastScreenCaptureSeconds = -ScreenCaptureIntervalSeconds;
         _screenClock.Restart();
-        _effectTimer.Start();
+        RgbEngineClient.SetEffect(effect);
+        if (IsVisible)
+            _effectTimer.Start();
         ConnectionText.Text = effect == "screen_sweep" ? "Screen Sweep active" : "Screen Sync active";
     }
 
@@ -1795,11 +1846,28 @@ public partial class MainWindow : Window
         _effectPhase = 0;
         _breathingLevel = 1;
         UpdateBreathingIntensityCursor();
-        _effectTimer.Start();
+        RgbEngineClient.SetEffect("breathing");
+        if (IsVisible)
+            _effectTimer.Start();
     }
 
     private void RenderEffect()
     {
+        if (RgbEngineClient.IsAvailable)
+        {
+            if (!IsVisible || _activeEffect == "static") return;
+            if (RgbEngineClient.TryGetLiveState(out var liveR, out var liveG, out var liveB, out var liveLevel))
+            {
+                UpdateColorDisplay(liveR, liveG, liveB);
+                if (_activeEffect is "breathing" or "random_flash")
+                {
+                    _breathingLevel = liveLevel;
+                    UpdateBreathingIntensityCursor();
+                }
+            }
+            return;
+        }
+
         var effectSpeed = Math.Max(0.1, _state.Speed) / 1.5;
         if (_activeEffect == "breathing")
         {
@@ -2416,27 +2484,66 @@ public partial class MainWindow : Window
 
     private static bool IsStartOnBootEnabled()
     {
+        if (RunSchtasks($"/Query /TN \"{StartupTaskName}\"") == 0)
+            return true;
+
         using var key = Registry.CurrentUser.OpenSubKey(StartupRegistryPath, writable: false);
         return key?.GetValue(StartupRegistryValue) is string;
     }
 
     private static void SetStartOnBootEnabled(bool enabled)
     {
-        using var key = Registry.CurrentUser.CreateSubKey(StartupRegistryPath, writable: true)
-            ?? throw new IOException("Could not open the current user's startup registry key.");
+        // Remove legacy Run-key entries since elevated apps in Run are blocked or prompt UAC at logon.
+        using (var key = Registry.CurrentUser.OpenSubKey(StartupRegistryPath, writable: true))
+        {
+            key?.DeleteValue(StartupRegistryValue, throwOnMissingValue: false);
+        }
+        try
+        {
+            using var lmKey = Registry.LocalMachine.OpenSubKey(StartupRegistryPath, writable: true);
+            lmKey?.DeleteValue("Control Center", throwOnMissingValue: false);
+        }
+        catch
+        {
+        }
 
         if (enabled)
         {
             var appHostPath = Path.Combine(AppContext.BaseDirectory, "ControlCenter.App.exe");
-            var command = File.Exists(appHostPath)
-                ? $"\"{appHostPath}\""
-                : $"\"{Environment.ProcessPath ?? "dotnet"}\" \"{Assembly.GetExecutingAssembly().Location}\"";
-            key.SetValue(StartupRegistryValue, command, RegistryValueKind.String);
+            var taskRun = File.Exists(appHostPath)
+                ? $"\\\"{appHostPath}\\\" --tray"
+                : $"\\\"{Environment.ProcessPath ?? "dotnet"}\\\" \\\"{Assembly.GetExecutingAssembly().Location}\\\" --tray";
+            var exitCode = RunSchtasks($"/Create /TN \"{StartupTaskName}\" /TR \"{taskRun}\" /SC ONLOGON /RL HIGHEST /F", out var error);
+            if (exitCode != 0)
+                throw new UnauthorizedAccessException(string.IsNullOrWhiteSpace(error) ? $"schtasks exited with code {exitCode}." : error.Trim());
         }
         else
         {
-            key.DeleteValue(StartupRegistryValue, throwOnMissingValue: false);
+            RunSchtasks($"/Delete /TN \"{StartupTaskName}\" /F");
         }
+    }
+
+    private static int RunSchtasks(string arguments) => RunSchtasks(arguments, out _);
+
+    private static int RunSchtasks(string arguments, out string error)
+    {
+        using var process = Process.Start(new ProcessStartInfo
+        {
+            FileName = "schtasks.exe",
+            Arguments = arguments,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        });
+        if (process is null)
+        {
+            error = "Failed to launch schtasks.exe.";
+            return -1;
+        }
+        error = process.StandardError.ReadToEnd();
+        process.WaitForExit(5000);
+        return process.ExitCode;
     }
 
     private void IdleSettingsChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -3049,6 +3156,13 @@ public partial class MainWindow : Window
         _state = _state with { RgbEnabled = enabled };
         UpdateRgbPowerSelection(enabled);
         QueueSave();
+        if (RgbEngineClient.IsAvailable)
+        {
+            _ = Task.Run(() => RgbEngineClient.SetEnabled(enabled));
+            ConnectionStatusPanel.Visibility = Visibility.Visible;
+            ConnectionText.Text = enabled ? "RGB turned on" : "RGB turned off";
+            return;
+        }
         SendHardwareCommand(new { cmd = enabled ? "RGB_ON" : "RGB_OFF" },
             enabled ? "RGB turned on" : "RGB turned off");
     }
@@ -3117,6 +3231,7 @@ public partial class MainWindow : Window
 
     private void Close_Click(object sender, RoutedEventArgs e)
     {
+        SetUiPollingActive(false);
         Hide();
     }
 
@@ -3246,10 +3361,33 @@ public partial class MainWindow : Window
         BrightnessSlider.Value = Math.Clamp(BrightnessSlider.Value + delta, BrightnessSlider.Minimum, BrightnessSlider.Maximum);
     }
 
+    private void SetUiPollingActive(bool active)
+    {
+        RgbEngineClient.SetBackgroundMode(!active);
+        if (active)
+        {
+            _connectionTimer.Start();
+            _systemTelemetryTimer.Start();
+            if (RgbEngineClient.IsAvailable && _activeEffect != "static")
+                _effectTimer.Start();
+        }
+        else
+        {
+            _effectTimer.Stop();
+            _systemTelemetryTimer.Stop();
+            _rgbSyncTimer.Stop();
+            if (_state.FanMode != 6)
+                _connectionTimer.Stop();
+            else
+                _connectionTimer.Start();
+        }
+    }
+
     private void ToggleWindowVisibility()
     {
         if (IsVisible && WindowState != WindowState.Minimized)
         {
+            SetUiPollingActive(false);
             Hide();
             return;
         }
@@ -3257,6 +3395,7 @@ public partial class MainWindow : Window
         Show();
         if (WindowState == WindowState.Minimized)
             WindowState = WindowState.Normal;
+        SetUiPollingActive(true);
         Topmost = true;
         Activate();
         Topmost = false;
@@ -3327,6 +3466,7 @@ public partial class MainWindow : Window
     {
         _osdWindow?.ShutdownOsd();
         _osdWindow = null;
+        RgbEngineClient.Shutdown();
         if (_state.BlueLightFilter > 0)
             ApplyBlueLightGamma(0);
         if (_state.FanMode == 6)

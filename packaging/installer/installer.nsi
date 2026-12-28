@@ -12,7 +12,7 @@ Unicode True
 ; ── Metadata ────────────────────────────────────────────────
 !define ROOT_DIR        "${__FILEDIR__}\..\.."
 !define APP_NAME        "Control Center"
-!define APP_VERSION     "2.4"
+!define APP_VERSION     "3.0"
 !define APP_PUBLISHER   "YassineJEDID"
 !define APP_EXE         "ControlCenter.App.exe"
 !define INSTALL_DIR     "$PROGRAMFILES64\${APP_NAME}"
@@ -71,7 +71,7 @@ Section "!${APP_NAME} (required)" SecMain
   nsExec::ExecToLog 'sc delete ControlCenter'
 
   SetOutPath "$INSTDIR"
-  File /r "${ROOT_DIR}\artifacts\dist\ControlCenter-v2.4\*.*"
+  File /r "${ROOT_DIR}\artifacts\dist\ControlCenter-v3.0\*.*"
 
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 
@@ -102,10 +102,10 @@ SectionEnd
 ; ── Optional: start with Windows ────────────────────────────
 Section "Start with Windows (launch minimized to tray)" SecStartup
 
-  ; Checked by default
-  WriteRegStr HKLM \
-    "Software\Microsoft\Windows\CurrentVersion\Run" \
-    "${APP_NAME}" '"$INSTDIR\${APP_EXE}" --tray'
+  ; Checked by default — use Task Scheduler with HIGHEST privileges so Windows
+  ; launches the elevated app at logon without a UAC prompt or Run-key block.
+  DeleteRegValue HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "${APP_NAME}"
+  nsExec::ExecToLog 'schtasks /Create /TN "LaptopControlCenter" /TR "\"$INSTDIR\${APP_EXE}\" --tray" /SC ONLOGON /RL HIGHEST /F'
 
 SectionEnd
 
@@ -150,6 +150,7 @@ Section "Uninstall"
   DeleteRegValue HKLM \
     "Software\Microsoft\Windows\CurrentVersion\Run" \
     "${APP_NAME}"
+  nsExec::ExecToLog 'schtasks /Delete /TN "LaptopControlCenter" /F'
 
   ; Remove Defender exclusion
   DetailPrint "Removing Windows Defender exclusions ..."

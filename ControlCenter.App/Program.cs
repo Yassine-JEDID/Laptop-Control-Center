@@ -34,6 +34,8 @@ internal static class Program
             return 0;
         }
 
+        CpuEfficiency.ApplyToCurrentProcess();
+
         var logFolder = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
             "ControlCenter");
