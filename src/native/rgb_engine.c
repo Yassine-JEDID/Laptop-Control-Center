@@ -29,8 +29,6 @@
 #define CAPTURE_INTERVAL_BACKGROUND_SEC 0.100
 #define CAPTURE_FAIL_WHITE_DELAY_SEC 0.50
 #define SWEEP_PERIOD_SEC 4.0
-#define WHITE_DIST_THRESHOLD 0.08
-#define WHITE_SWAP_MIX_THRESHOLD 0.03
 #define TICK_INTERVAL_MS 20
 
 typedef int (__stdcall *SetDchuDataFn)(int command, uint8_t* buffer, int length);
@@ -110,8 +108,7 @@ static int g_has_screen_target = 0;
 static RgbColor g_screen_target = {255, 255, 255};
 static int g_has_screen_out = 0;
 static RgbColor g_last_screen_out = {255, 255, 255};
-static double g_white_base_r = 255.0, g_white_base_g = 255.0, g_white_base_b = 255.0;
-static double g_white_mix = 0.0;
+static double g_lin_r = 1.0, g_lin_g = 1.0, g_lin_b = 1.0;
 static uint8_t g_last_sent_r = 0, g_last_sent_g = 0, g_last_sent_b = 0;
 static int g_has_sent_rgb = 0;
 
@@ -508,29 +505,43 @@ static int capture_screen_rgb(int sweep, double phase, RgbColor* out_color, int*
     return capture_screen_rgb_gdi(sweep, phase, out_color);
 }
 
+static double srgb_to_linear(uint8_t c) {
+    return pow((double)c / 255.0, 2.2);
+}
+
+static uint8_t linear_to_srgb(double v) {
+    if (v <= 0.0) return 0;
+    if (v >= 1.0) return 255;
+    return clamp_u8(pow(v, 1.0 / 2.2) * 255.0);
+}
+
 static int step_screen_filter(double dt, EffectKind effect, double effect_speed) {
     if (!g_has_screen_target) return 0;
     RgbColor target = g_screen_target;
-    int target_is_white = (target.r == 255 && target.g == 255 && target.b == 255);
+
+    double tr = srgb_to_linear(target.r);
+    double tg = srgb_to_linear(target.g);
+    double tb = srgb_to_linear(target.b);
 
     if (!g_has_screen_out) {
-        g_white_base_r = target.r;
-        g_white_base_g = target.g;
-        g_white_base_b = target.b;
-        g_white_mix = target_is_white ? 0.0 : 1.0;
+        g_lin_r = tr;
+        g_lin_g = tg;
+        g_lin_b = tb;
         g_last_screen_out = target;
         g_has_screen_out = 1;
         push_rgb(target.r, target.g, target.b, 0);
         return 1;
     }
 
-    double dr = target.r - g_white_base_r;
-    double dg = target.g - g_white_base_g;
-    double db = target.b - g_white_base_b;
+    double dr = tr - g_lin_r;
+    double dg = tg - g_lin_g;
+    double db = tb - g_lin_b;
 
     /* Fast path when already converged on the current target color. */
-    if (fabs(dr) < 0.4 && fabs(dg) < 0.4 && fabs(db) < 0.4 &&
-        ((target_is_white && g_white_mix <= 0.001) || (!target_is_white && g_white_mix >= 0.999))) {
+    if (fabs(dr) < 0.0005 && fabs(dg) < 0.0005 && fabs(db) < 0.0005 &&
+        g_last_screen_out.r == target.r &&
+        g_last_screen_out.g == target.g &&
+        g_last_screen_out.b == target.b) {
         return 0;
     }
 
@@ -539,31 +550,22 @@ static int step_screen_filter(double dt, EffectKind effect, double effect_speed)
         : 0.080;
     double alpha = 1.0 - exp(-dt / tau);
 
-    double distance = sqrt(dr * dr + dg * dg + db * db) / 441.6729559;
-
-    if (distance > WHITE_DIST_THRESHOLD) {
-        g_white_mix *= (1.0 - alpha);
-        if (g_white_mix <= WHITE_SWAP_MIX_THRESHOLD) {
-            g_white_mix = 0.0;
-            g_white_base_r = target.r;
-            g_white_base_g = target.g;
-            g_white_base_b = target.b;
-        }
-    } else {
-        g_white_base_r += dr * alpha;
-        g_white_base_g += dg * alpha;
-        g_white_base_b += db * alpha;
-        if (target_is_white)
-            g_white_mix = 0.0;
-        else
-            g_white_mix += (1.0 - g_white_mix) * alpha;
-    }
+    g_lin_r += dr * alpha;
+    g_lin_g += dg * alpha;
+    g_lin_b += db * alpha;
 
     RgbColor smoothed = {
-        clamp_u8(255.0 - (255.0 - g_white_base_r) * g_white_mix),
-        clamp_u8(255.0 - (255.0 - g_white_base_g) * g_white_mix),
-        clamp_u8(255.0 - (255.0 - g_white_base_b) * g_white_mix)
+        linear_to_srgb(g_lin_r),
+        linear_to_srgb(g_lin_g),
+        linear_to_srgb(g_lin_b)
     };
+
+    if (fabs(tr - g_lin_r) < 0.0005 && fabs(tg - g_lin_g) < 0.0005 && fabs(tb - g_lin_b) < 0.0005) {
+        g_lin_r = tr;
+        g_lin_g = tg;
+        g_lin_b = tb;
+        smoothed = target;
+    }
 
     if (smoothed.r != g_last_screen_out.r ||
         smoothed.g != g_last_screen_out.g ||

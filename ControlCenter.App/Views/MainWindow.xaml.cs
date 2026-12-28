@@ -82,6 +82,8 @@ public partial class MainWindow : Window
     private (int Cpu, int Gpu)? _lastAppliedFanDuty;
     private int _lastCpuTemp = 50;
     private int _lastGpuTemp = 50;
+    private bool? _lastOnAc;
+    private int? _acPowerModeBeforeBattery;
     private readonly int[] _cpuCurveDraft = [15, 25, 35, 50, 70, 85, 100];
     private readonly int[] _gpuCurveDraft = [15, 25, 35, 50, 70, 85, 100];
     private int? _draggingCpuPoint;
@@ -405,6 +407,9 @@ public partial class MainWindow : Window
     private async Task InitializeHardwareAsync()
     {
         await ApplyRestoredHardwareStateAsync();
+        var battery = await Task.Run(() => SystemTelemetry.ReadBattery());
+        if (battery?.OnAc is bool onAc)
+            HandleAcPowerStatusChange(onAc);
         SetUiPollingActive(IsVisible);
         if (IsVisible)
             _ = PollSystemTelemetryAsync();
@@ -1260,7 +1265,7 @@ public partial class MainWindow : Window
     private static HttpClient CreateUpdateHttpClient()
     {
         var client = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("ControlCenter/3.0");
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("ControlCenter/3.01");
         client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
         return client;
     }
@@ -1300,13 +1305,42 @@ public partial class MainWindow : Window
             AcpiHotkeyListener.Restart();
             return;
         }
-        if (e.Mode == PowerModes.StatusChange && _state.FullChargeRestoreUpper > 0)
+        if (e.Mode == PowerModes.StatusChange)
         {
             _ = Task.Run(() => SystemTelemetry.ReadBattery()).ContinueWith(t =>
             {
-                if (t.IsCompletedSuccessfully && t.Result?.OnAc == false)
-                    Dispatcher.BeginInvoke(() => RestoreFullChargeLimit("charger unplugged"));
+                if (t.IsCompletedSuccessfully && t.Result?.OnAc is bool onAc)
+                    Dispatcher.BeginInvoke(() => HandleAcPowerStatusChange(onAc));
             });
+        }
+    }
+
+    private void HandleAcPowerStatusChange(bool onAc)
+    {
+        var previousOnAc = _lastOnAc;
+        _lastOnAc = onAc;
+        if (previousOnAc == onAc)
+            return;
+
+        if (!onAc)
+        {
+            if (_state.FullChargeRestoreUpper > 0)
+                RestoreFullChargeLimit("charger unplugged");
+
+            if (_state.BatteryPowerSave && _state.PowerMode != 1)
+            {
+                _acPowerModeBeforeBattery = _state.PowerMode;
+                SetPowerMode(1, "Power Saving");
+                ShowOsd("🔋", "Battery: Power Saving");
+            }
+        }
+        else if (_acPowerModeBeforeBattery is int previousMode && _state.PowerMode == 1)
+        {
+            _acPowerModeBeforeBattery = null;
+            string[] labels = ["Quiet", "Power Saving", "Performance", "Entertainment"];
+            var label = previousMode is >= 0 and < 4 ? labels[previousMode] : "Performance";
+            SetPowerMode(previousMode, label);
+            ShowOsd("⚡", $"Plugged in: {label}");
         }
     }
 

@@ -4,8 +4,8 @@ setlocal
 cd /d "%~dp0.."
 if errorlevel 1 exit /b 1
 
-set "APP_VERSION=3.0.0"
-set "DIST_ROOT=artifacts\dist\ControlCenter-v3.0"
+set "APP_VERSION=3.0.1"
+set "DIST_ROOT=artifacts\dist\ControlCenter-v3.01"
 
 for %%V in (
   "%ProgramFiles%\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat"
@@ -64,4 +64,4 @@ if defined SIGNTOOL (
     )
 )
 
-echo Release 3.0 built at "%DIST_ROOT%".
+echo Release 3.01 built at "%DIST_ROOT%".

@@ -12,7 +12,7 @@ Unicode True
 ; ── Metadata ────────────────────────────────────────────────
 !define ROOT_DIR        "${__FILEDIR__}\..\.."
 !define APP_NAME        "Control Center"
-!define APP_VERSION     "3.0"
+!define APP_VERSION     "3.01"
 !define APP_PUBLISHER   "YassineJEDID"
 !define APP_EXE         "ControlCenter.App.exe"
 !define INSTALL_DIR     "$PROGRAMFILES64\${APP_NAME}"
@@ -26,6 +26,16 @@ InstallDirRegKey HKLM "${REG_KEY}" "InstallLocation"
 RequestExecutionLevel admin
 SetCompressor   /SOLID lzma
 BrandingText    "${APP_PUBLISHER}"
+
+; ── Version Info (PE Metadata) ───────────────────────────────
+VIProductVersion "3.0.1.0"
+VIFileVersion    "3.0.1.0"
+VIAddVersionKey  "ProductName"     "${APP_NAME}"
+VIAddVersionKey  "CompanyName"     "${APP_PUBLISHER}"
+VIAddVersionKey  "FileDescription" "${APP_NAME} Installer"
+VIAddVersionKey  "FileVersion"     "${APP_VERSION}"
+VIAddVersionKey  "ProductVersion"  "${APP_VERSION}"
+VIAddVersionKey  "LegalCopyright"  "Copyright (c) 2026 ${APP_PUBLISHER}"
 
 ; ── Icons ───────────────────────────────────────────────────
 Icon            "${ROOT_DIR}\assets\rgboff.ico"
@@ -71,7 +81,7 @@ Section "!${APP_NAME} (required)" SecMain
   nsExec::ExecToLog 'sc delete ControlCenter'
 
   SetOutPath "$INSTDIR"
-  File /r "${ROOT_DIR}\artifacts\dist\ControlCenter-v3.0\*.*"
+  File /r "${ROOT_DIR}\artifacts\dist\ControlCenter-v3.01\*.*"
 
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 
