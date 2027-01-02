@@ -258,6 +258,7 @@ public partial class MainWindow : Window
         try
         {
             InitializeComponent();
+            SelectKeyboard();
             RgbEngineClient.Init();
             LoadApplicationIcon();
             InitializeColorWheel();
@@ -294,7 +295,11 @@ public partial class MainWindow : Window
         _systemTelemetryTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _systemTelemetryTimer.Tick += (_, _) =>
         {
-            if (IsVisible) _ = PollSystemTelemetryAsync();
+            if (IsVisible)
+            {
+                _ = PollSystemTelemetryAsync();
+                CheckAudioDeviceLost();
+            }
         };
         _batteryApplyTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
         _batteryApplyTimer.Tick += (_, _) =>
@@ -315,6 +320,8 @@ public partial class MainWindow : Window
             {
                 _ = PollSystemTelemetryAsync();
                 _ = PollStatusAsync();
+                _ = SyncScreenIntensityAsync();
+                CheckAudioDeviceLost();
             }
         };
         Program.StartShowWindowListener(() => Dispatcher.BeginInvoke(ShowWindowFromTray));
@@ -345,8 +352,8 @@ public partial class MainWindow : Window
         _state = _state with { StartOnBoot = startOnBoot };
         _syncingSettingsControls = true;
         StartOnBootCheck.IsChecked = startOnBoot;
-        TouchpadCheck.IsChecked = _state.TouchpadEnabled;
         _syncingSettingsControls = false;
+        UpdateIgnoreUpdatesUi();
         AppVersionText.Text = $"Version {GetApplicationVersion()}";
         ApplyTheme();
 
@@ -401,6 +408,7 @@ public partial class MainWindow : Window
         BlueLightSlider.Value = _state.BlueLightFilter;
         BlueLightText.Text = _state.BlueLightFilter.ToString();
         ApplyBlueLightGamma(_state.BlueLightFilter);
+        _ = SyncScreenIntensityAsync();
         UpdateQuickToggleIndicators(force: true);
         UpdateBreathingIntensityCursor();
         UpdateSpeedControlVisibility();
@@ -968,6 +976,7 @@ public partial class MainWindow : Window
         BlueLightSlider.Value = _state.BlueLightFilter;
         BlueLightText.Text = _state.BlueLightFilter.ToString();
         ApplyBlueLightGamma(_state.BlueLightFilter);
+        _ = SyncScreenIntensityAsync();
         UpdateQuickToggleIndicators(force: true);
         if (changed) QueueSave();
     }
@@ -1219,6 +1228,7 @@ public partial class MainWindow : Window
         BlueLightSlider.Value = _state.BlueLightFilter;
         BlueLightText.Text = _state.BlueLightFilter.ToString();
         ApplyBlueLightGamma(_state.BlueLightFilter);
+        _ = SyncScreenIntensityAsync();
         UpdateQuickToggleIndicators(force: true);
     }
 
@@ -2634,6 +2644,9 @@ public partial class MainWindow : Window
         {
         }
 
+        if (TrySetStartupViaService(enabled))
+            return;
+
         if (enabled)
         {
             var appHostPath = Path.Combine(AppContext.BaseDirectory, "ControlCenter.App.exe");
@@ -2653,6 +2666,26 @@ public partial class MainWindow : Window
             var exitCode = RunSchtasks(arguments, out var error);
             if (exitCode != 0 && error.Contains("Access is denied", StringComparison.OrdinalIgnoreCase))
                 RunSchtasksElevated(arguments, out _);
+        }
+    }
+
+    private static bool TrySetStartupViaService(bool enabled)
+    {
+        try
+        {
+            using var pipe = new System.IO.Pipes.NamedPipeClientStream(".", "ControlCenter_Svc", System.IO.Pipes.PipeDirection.InOut);
+            pipe.Connect(500);
+            var cmd = System.Text.Encoding.UTF8.GetBytes(enabled ? "SET_STARTUP:1\n" : "SET_STARTUP:0\n");
+            pipe.Write(cmd, 0, cmd.Length);
+            pipe.Flush();
+            var buf = new byte[64];
+            var read = pipe.Read(buf, 0, buf.Length);
+            var reply = read > 0 ? System.Text.Encoding.UTF8.GetString(buf, 0, read) : "";
+            return reply.StartsWith("OK", StringComparison.Ordinal);
+        }
+        catch
+        {
+            return false;
         }
     }
 
@@ -2817,12 +2850,9 @@ public partial class MainWindow : Window
         _trayIcon.ContextMenuStrip = menu;
     }
 
-    private void TouchpadChanged(object sender, RoutedEventArgs e)
+    private void TouchPadToggle_Click(object sender, RoutedEventArgs e)
     {
-        if (!IsLoaded) return;
-        var enabled = TouchpadCheck.IsChecked == true;
-        if (_state.TouchpadEnabled == enabled) return;
-
+        var enabled = !_state.TouchpadEnabled;
         keybd_event(17, 0, 0, UIntPtr.Zero);
         keybd_event(91, 0, 0, UIntPtr.Zero);
         keybd_event(135, 0, 0, UIntPtr.Zero);
@@ -2830,16 +2860,8 @@ public partial class MainWindow : Window
         keybd_event(91, 0, 2, UIntPtr.Zero);
         keybd_event(135, 0, 2, UIntPtr.Zero);
         _state = _state with { TouchpadEnabled = enabled };
-        BlueLightSlider.Value = _state.BlueLightFilter;
-        BlueLightText.Text = _state.BlueLightFilter.ToString();
-        ApplyBlueLightGamma(_state.BlueLightFilter);
         UpdateQuickToggleIndicators(force: true);
         QueueSave();
-    }
-
-    private void TouchPadToggle_Click(object sender, RoutedEventArgs e)
-    {
-        TouchpadCheck.IsChecked = !_state.TouchpadEnabled;
     }
 
     private void CameraToggle_Click(object sender, RoutedEventArgs e)
@@ -2849,6 +2871,7 @@ public partial class MainWindow : Window
         BlueLightSlider.Value = _state.BlueLightFilter;
         BlueLightText.Text = _state.BlueLightFilter.ToString();
         ApplyBlueLightGamma(_state.BlueLightFilter);
+        _ = SyncScreenIntensityAsync();
         UpdateQuickToggleIndicators(force: true);
         QueueSave();
         SendHardwareCommand(new { cmd = "SET_CAMERA", enabled }, enabled ? "Camera enabled" : "Camera disabled");
@@ -2861,6 +2884,7 @@ public partial class MainWindow : Window
         BlueLightSlider.Value = _state.BlueLightFilter;
         BlueLightText.Text = _state.BlueLightFilter.ToString();
         ApplyBlueLightGamma(_state.BlueLightFilter);
+        _ = SyncScreenIntensityAsync();
         UpdateQuickToggleIndicators(force: true);
         QueueSave();
         SendHardwareCommand(new { cmd = "SET_WIN_KEY_LOCK", locked }, locked ? "Windows key locked" : "Windows key unlocked");
@@ -2873,6 +2897,7 @@ public partial class MainWindow : Window
         BlueLightSlider.Value = _state.BlueLightFilter;
         BlueLightText.Text = _state.BlueLightFilter.ToString();
         ApplyBlueLightGamma(_state.BlueLightFilter);
+        _ = SyncScreenIntensityAsync();
         UpdateQuickToggleIndicators(force: true);
         QueueSave();
         SendHardwareCommand(new { cmd = "SET_SWAP_WIN_FN", swapped }, swapped ? "Win & Fn swapped" : "Win & Fn restored");
@@ -2885,6 +2910,7 @@ public partial class MainWindow : Window
         BlueLightSlider.Value = _state.BlueLightFilter;
         BlueLightText.Text = _state.BlueLightFilter.ToString();
         ApplyBlueLightGamma(_state.BlueLightFilter);
+        _ = SyncScreenIntensityAsync();
         UpdateQuickToggleIndicators(force: true);
         QueueSave();
         SendHardwareCommand(new { cmd = "SET_FN_KEY_LOCK", locked }, locked ? "Fn key locked" : "Fn key unlocked");
@@ -2897,9 +2923,64 @@ public partial class MainWindow : Window
         BlueLightSlider.Value = _state.BlueLightFilter;
         BlueLightText.Text = _state.BlueLightFilter.ToString();
         ApplyBlueLightGamma(_state.BlueLightFilter);
+        _ = SyncScreenIntensityAsync();
         UpdateQuickToggleIndicators(force: true);
         QueueSave();
         SendHardwareCommand(new { cmd = "SET_AIRPLANE", enabled }, enabled ? "Airplane mode enabled" : "Airplane mode disabled");
+    }
+
+    private bool _syncingScreenIntensity;
+    private int _pendingScreenIntensity = -1;
+    private int _screenIntensityApplying;
+
+    private async Task SyncScreenIntensityAsync()
+    {
+        var current = await Task.Run(ScreenBrightnessService.GetBrightness);
+        if (!current.HasValue) return;
+
+        _syncingScreenIntensity = true;
+        try
+        {
+            ScreenIntensitySlider.Value = current.Value;
+            ScreenIntensityText.Text = $"{current.Value}%";
+        }
+        finally
+        {
+            _syncingScreenIntensity = false;
+        }
+    }
+
+    private void ScreenIntensityChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (!IsLoaded || _syncingScreenIntensity || _syncingHardwareState) return;
+        var level = Math.Clamp((int)Math.Round(ScreenIntensitySlider.Value), 0, 100);
+        ScreenIntensityText.Text = $"{level}%";
+        Volatile.Write(ref _pendingScreenIntensity, level);
+        if (Interlocked.CompareExchange(ref _screenIntensityApplying, 1, 0) != 0) return;
+
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                while (true)
+                {
+                    var target = Interlocked.Exchange(ref _pendingScreenIntensity, -1);
+                    if (target < 0) break;
+                    ScreenBrightnessService.SetBrightness(target);
+                }
+            }
+            finally
+            {
+                Volatile.Write(ref _screenIntensityApplying, 0);
+                if (Volatile.Read(ref _pendingScreenIntensity) >= 0 &&
+                    Interlocked.CompareExchange(ref _screenIntensityApplying, 1, 0) == 0)
+                {
+                    var next = Interlocked.Exchange(ref _pendingScreenIntensity, -1);
+                    if (next >= 0) ScreenBrightnessService.SetBrightness(next);
+                    Volatile.Write(ref _screenIntensityApplying, 0);
+                }
+            }
+        });
     }
 
     private void BlueLightChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -3277,6 +3358,7 @@ public partial class MainWindow : Window
             else if (update == MessageBoxResult.No)
             {
                 _state = _state with { IgnoreUpdatesUntilUnix = DateTimeOffset.UtcNow.AddDays(7).ToUnixTimeSeconds() };
+                UpdateIgnoreUpdatesUi();
                 QueueSave();
             }
         }
@@ -3289,6 +3371,36 @@ public partial class MainWindow : Window
             if (updateButton is not null)
                 updateButton.IsEnabled = true;
         }
+    }
+
+    private void IgnoreUpdatesChanged(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded || _syncingSettingsControls) return;
+        var ignore = IgnoreUpdatesCheck.IsChecked == true;
+        _state = _state with
+        {
+            IgnoreUpdatesUntilUnix = ignore ? DateTimeOffset.UtcNow.AddDays(7).ToUnixTimeSeconds() : 0
+        };
+        UpdateIgnoreUpdatesUi();
+        QueueSave();
+    }
+
+    private void UpdateIgnoreUpdatesUi()
+    {
+        var nowUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var active = _state.IgnoreUpdatesUntilUnix > nowUnix;
+        _syncingSettingsControls = true;
+        try
+        {
+            IgnoreUpdatesCheck.IsChecked = active;
+        }
+        finally
+        {
+            _syncingSettingsControls = false;
+        }
+        UpdateIgnoreStatusText.Text = active
+            ? $"Ignored until {DateTimeOffset.FromUnixTimeSeconds(_state.IgnoreUpdatesUntilUnix).ToLocalTime():g}"
+            : string.Empty;
     }
 
     private static string GetApplicationVersion()
@@ -3375,6 +3487,11 @@ public partial class MainWindow : Window
 
     private void NavKeyboard_Click(object sender, RoutedEventArgs e) => SelectKeyboard();
     private void NavPower_Click(object sender, RoutedEventArgs e) => SelectPage(PowerPage);
+    private void NavAudio_Click(object sender, RoutedEventArgs e)
+    {
+        SelectPage(AudioPage);
+        RefreshAudioDevices();
+    }
     private void NavSettings_Click(object sender, RoutedEventArgs e) => SelectPage(SettingsPage);
 
     private void SelectKeyboard() => SelectPage(KeyboardPage);
@@ -3383,7 +3500,346 @@ public partial class MainWindow : Window
     {
         KeyboardPage.Visibility = page == KeyboardPage ? Visibility.Visible : Visibility.Collapsed;
         PowerPage.Visibility = page == PowerPage ? Visibility.Visible : Visibility.Collapsed;
+        AudioPage.Visibility = page == AudioPage ? Visibility.Visible : Visibility.Collapsed;
         SettingsPage.Visibility = page == SettingsPage ? Visibility.Visible : Visibility.Collapsed;
+
+        SetNavButtonActive(NavKeyboard, page == KeyboardPage);
+        SetNavButtonActive(NavPower, page == PowerPage);
+        SetNavButtonActive(NavAudio, page == AudioPage);
+        SetNavButtonActive(NavSettings, page == SettingsPage);
+    }
+
+    private void SetNavButtonActive(System.Windows.Controls.Button button, bool active)
+    {
+        button.Background = active
+            ? (System.Windows.Media.Brush)FindResource("CardHover")
+            : System.Windows.Media.Brushes.Transparent;
+        button.Foreground = (System.Windows.Media.Brush)FindResource(active ? "Accent" : "TextMuted");
+    }
+
+    private sealed class AudioDeviceSelection
+    {
+        public bool Selected { get; set; }
+        public float Volume { get; set; } = 1.0f;
+        public int DelayMs { get; set; }
+    }
+
+    private readonly Dictionary<string, AudioDeviceSelection> _audioSelections = new(StringComparer.OrdinalIgnoreCase);
+    private bool _syncingAudioUi;
+
+    private void AudioRefresh_Click(object sender, RoutedEventArgs e) => RefreshAudioDevices();
+
+    private void MultiOutputToggle_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded || _syncingAudioUi) return;
+        AudioRouterClient.ConsumeDeviceLost();
+        var multi = MultiOutputToggle.IsChecked == true;
+        if (!multi)
+        {
+            AudioRouterClient.StopRouting();
+            var devices = AudioRouterClient.ListOutputs();
+            foreach (var dev in devices)
+            {
+                if (_audioSelections.TryGetValue(dev.Id, out var sel))
+                    sel.Selected = dev.IsDefault;
+            }
+            RefreshAudioDevices();
+            return;
+        }
+
+        RefreshAudioDevices();
+        StartOrUpdateAudioRouting();
+    }
+
+    private void RefreshAudioDevices()
+    {
+        var devices = AudioRouterClient.ListOutputs();
+        var multi = MultiOutputToggle.IsChecked == true;
+        AudioDevicesPanel.Children.Clear();
+
+        if (devices.Count == 0)
+        {
+            AudioDevicesPanel.Children.Add(new TextBlock
+            {
+                Text = "No active audio output devices detected.",
+                Foreground = (System.Windows.Media.Brush)FindResource("TextMuted"),
+                FontSize = 13,
+                Margin = new Thickness(0, 8, 0, 0)
+            });
+            UpdateAudioRoutingUi();
+            return;
+        }
+
+        foreach (var dev in devices)
+        {
+            if (!_audioSelections.TryGetValue(dev.Id, out var sel))
+            {
+                sel = new AudioDeviceSelection
+                {
+                    Selected = dev.IsDefault,
+                    Volume = dev.Volume,
+                    DelayMs = 0
+                };
+                _audioSelections[dev.Id] = sel;
+            }
+            else if (!multi)
+            {
+                sel.Selected = dev.IsDefault;
+                sel.Volume = dev.Volume;
+            }
+            else if (dev.IsDefault)
+            {
+                sel.Volume = dev.Volume;
+            }
+
+            var card = new Border
+            {
+                Background = (System.Windows.Media.Brush)FindResource("CardHover"),
+                BorderBrush = (System.Windows.Media.Brush)FindResource("Border"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(14),
+                Margin = new Thickness(0, 0, 0, 10)
+            };
+
+            var stack = new StackPanel();
+            var header = new Grid();
+            var titlePanel = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal };
+
+            var check = new System.Windows.Controls.CheckBox
+            {
+                IsChecked = sel.Selected,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 10, 0)
+            };
+            var nameText = new TextBlock
+            {
+                Text = dev.Name,
+                Foreground = (System.Windows.Media.Brush)FindResource("Text"),
+                FontSize = 14,
+                FontWeight = FontWeights.SemiBold,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                MaxWidth = 560
+            };
+            titlePanel.Children.Add(check);
+            titlePanel.Children.Add(nameText);
+
+            if (dev.IsDefault)
+            {
+                var badge = new Border
+                {
+                    Background = (System.Windows.Media.Brush)FindResource("Accent"),
+                    CornerRadius = new CornerRadius(4),
+                    Padding = new Thickness(7, 2, 7, 2),
+                    Margin = new Thickness(10, 0, 0, 0),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Child = new TextBlock
+                    {
+                        Text = "Primary",
+                        Foreground = (System.Windows.Media.Brush)FindResource("AccentText"),
+                        FontSize = 11,
+                        FontWeight = FontWeights.SemiBold
+                    }
+                };
+                titlePanel.Children.Add(badge);
+            }
+
+            header.Children.Add(titlePanel);
+            stack.Children.Add(header);
+
+            var volGrid = new Grid { Margin = new Thickness(0, 10, 0, 0) };
+            volGrid.Children.Add(new TextBlock
+            {
+                Text = "Sound",
+                Foreground = (System.Windows.Media.Brush)FindResource("TextMuted"),
+                FontSize = 12
+            });
+            var volText = new TextBlock
+            {
+                Text = $"{(int)Math.Round(sel.Volume * 100)}%",
+                HorizontalAlignment = System.Windows.HorizontalAlignment.Right,
+                Foreground = (System.Windows.Media.Brush)FindResource("Accent"),
+                FontWeight = FontWeights.SemiBold,
+                FontSize = 12
+            };
+            volGrid.Children.Add(volText);
+            stack.Children.Add(volGrid);
+
+            var volSlider = new Slider
+            {
+                Minimum = 0,
+                Maximum = 100,
+                Value = Math.Round(sel.Volume * 100),
+                TickFrequency = 1,
+                IsSnapToTickEnabled = true
+            };
+            stack.Children.Add(volSlider);
+
+            Slider? delaySlider = null;
+            TextBlock? delayText = null;
+            if (multi && !dev.IsDefault)
+            {
+                var delayGrid = new Grid { Margin = new Thickness(0, 6, 0, 0) };
+                delayGrid.Children.Add(new TextBlock
+                {
+                    Text = "Sync delay (Bluetooth compensation)",
+                    Foreground = (System.Windows.Media.Brush)FindResource("TextMuted"),
+                    FontSize = 12
+                });
+                delayText = new TextBlock
+                {
+                    Text = $"{sel.DelayMs} ms",
+                    HorizontalAlignment = System.Windows.HorizontalAlignment.Right,
+                    Foreground = (System.Windows.Media.Brush)FindResource("TextMuted"),
+                    FontSize = 12
+                };
+                delayGrid.Children.Add(delayText);
+                stack.Children.Add(delayGrid);
+
+                delaySlider = new Slider
+                {
+                    Minimum = 0,
+                    Maximum = 300,
+                    Value = sel.DelayMs,
+                    TickFrequency = 5,
+                    IsSnapToTickEnabled = true
+                };
+                stack.Children.Add(delaySlider);
+            }
+
+            var capturedDev = dev;
+            var capturedSel = sel;
+            check.Checked += (_, _) =>
+            {
+                if (_syncingAudioUi) return;
+                if (MultiOutputToggle.IsChecked != true)
+                {
+                    foreach (var kv in _audioSelections)
+                        kv.Value.Selected = string.Equals(kv.Key, capturedDev.Id, StringComparison.OrdinalIgnoreCase);
+                    AudioRouterClient.SetDefaultDevice(capturedDev.Id);
+                    RefreshAudioDevices();
+                    return;
+                }
+                capturedSel.Selected = true;
+                StartOrUpdateAudioRouting();
+            };
+            check.Unchecked += (_, _) =>
+            {
+                if (_syncingAudioUi) return;
+                if (MultiOutputToggle.IsChecked != true)
+                {
+                    if (capturedDev.IsDefault)
+                    {
+                        _syncingAudioUi = true;
+                        try { check.IsChecked = true; }
+                        finally { _syncingAudioUi = false; }
+                    }
+                    return;
+                }
+                capturedSel.Selected = false;
+                StartOrUpdateAudioRouting();
+            };
+            volSlider.ValueChanged += (_, _) =>
+            {
+                var pct = (int)Math.Round(volSlider.Value);
+                capturedSel.Volume = pct / 100f;
+                volText.Text = $"{pct}%";
+                if (capturedDev.IsDefault || MultiOutputToggle.IsChecked != true || !AudioRouterClient.IsRouting())
+                    _ = Task.Run(() => AudioRouterClient.SetDeviceVolume(capturedDev.Id, capturedSel.Volume));
+                else
+                    AudioRouterClient.UpdateTarget(capturedDev.Id, capturedSel.Volume, capturedSel.DelayMs);
+            };
+            if (delaySlider is not null && delayText is not null)
+            {
+                delaySlider.ValueChanged += (_, _) =>
+                {
+                    var ms = (int)Math.Round(delaySlider.Value);
+                    capturedSel.DelayMs = ms;
+                    delayText.Text = $"{ms} ms";
+                    AudioRouterClient.UpdateTarget(capturedDev.Id, capturedSel.Volume, capturedSel.DelayMs);
+                };
+            }
+
+            card.Child = stack;
+            AudioDevicesPanel.Children.Add(card);
+        }
+
+        UpdateAudioRoutingUi();
+    }
+
+    private void StartOrUpdateAudioRouting()
+    {
+        if (MultiOutputToggle.IsChecked != true)
+        {
+            AudioRouterClient.StopRouting();
+            UpdateAudioRoutingUi();
+            return;
+        }
+
+        var devices = AudioRouterClient.ListOutputs();
+        var targets = new List<(string Id, float Volume, int DelayMs)>();
+        foreach (var dev in devices)
+        {
+            if (!_audioSelections.TryGetValue(dev.Id, out var sel) || !sel.Selected) continue;
+            if (!dev.IsDefault)
+                targets.Add((dev.Id, sel.Volume, sel.DelayMs));
+        }
+
+        if (targets.Count == 0)
+        {
+            AudioRouterClient.StopRouting();
+            UpdateAudioRoutingUi("Multi-Output ON — toggle on a secondary output device to mirror audio");
+            return;
+        }
+
+        var ok = AudioRouterClient.StartRouting(targets);
+        UpdateAudioRoutingUi(ok
+            ? $"Routing system audio to {targets.Count} secondary output{(targets.Count == 1 ? "" : "s")} (+ Primary)"
+            : "Failed to start multi-output audio routing");
+    }
+
+    private void CheckAudioDeviceLost()
+    {
+        if (!AudioRouterClient.ConsumeDeviceLost()) return;
+        if (MultiOutputToggle.IsChecked != true) return;
+
+        _syncingAudioUi = true;
+        try
+        {
+            MultiOutputToggle.IsChecked = false;
+        }
+        finally
+        {
+            _syncingAudioUi = false;
+        }
+
+        var devices = AudioRouterClient.ListOutputs();
+        foreach (var dev in devices)
+        {
+            if (_audioSelections.TryGetValue(dev.Id, out var sel))
+                sel.Selected = dev.IsDefault;
+        }
+        RefreshAudioDevices();
+        UpdateAudioRoutingUi("Multi-Output disabled — an audio device disconnected");
+    }
+
+    private void UpdateAudioRoutingUi(string? customStatus = null)
+    {
+        var multi = MultiOutputToggle.IsChecked == true;
+        var active = AudioRouterClient.IsRouting();
+        if (customStatus is not null)
+        {
+            AudioStatusText.Text = customStatus;
+        }
+        else if (!multi)
+        {
+            AudioStatusText.Text = "Single-output mode — toggle Multi-Output ON to mirror audio to multiple devices";
+        }
+        else if (!active)
+        {
+            AudioStatusText.Text = "Multi-Output ON — toggle on 2 or more output devices";
+        }
     }
 
     private void Minimize_Click(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
@@ -3537,9 +3993,6 @@ public partial class MainWindow : Window
                 break;
             case FnEventTouchpadToggle:
                 _state = _state with { TouchpadEnabled = !_state.TouchpadEnabled };
-                _syncingHardwareState = true;
-                try { TouchpadCheck.IsChecked = _state.TouchpadEnabled; }
-                finally { _syncingHardwareState = false; }
                 UpdateQuickToggleIndicators(force: true);
                 QueueSave();
                 ShowOsd("🖱", _state.TouchpadEnabled ? "Touch Pad On" : "Touch Pad Off");
@@ -3687,6 +4140,7 @@ public partial class MainWindow : Window
         _osdWindow?.ShutdownOsd();
         _osdWindow = null;
         Program.StopShowWindowListener();
+        AudioRouterClient.Shutdown();
         RgbEngineClient.Shutdown();
         if (_state.BlueLightFilter > 0)
             ApplyBlueLightGamma(0);

@@ -110,14 +110,12 @@ static void launch_app_in_active_session(void) {
     CloseHandle(user_token);
 }
 
-static int run_pnputil_restart(const wchar_t* pnp_id) {
-    if (!pnp_id || !pnp_id[0]) return -1;
-
+static int run_hidden_system_cmd(const wchar_t* exe_name, const wchar_t* args) {
     wchar_t sys_dir[MAX_PATH];
     if (!GetSystemDirectoryW(sys_dir, MAX_PATH)) return -1;
 
-    wchar_t cmd[1024];
-    _snwprintf_s(cmd, 1024, _TRUNCATE, L"\"%s\\pnputil.exe\" /restart-device \"%s\"", sys_dir, pnp_id);
+    wchar_t cmd[1536];
+    _snwprintf_s(cmd, 1536, _TRUNCATE, L"\"%s\\%s\" %s", sys_dir, exe_name, args);
 
     STARTUPINFOW si;
     ZeroMemory(&si, sizeof(si));
@@ -136,6 +134,31 @@ static int run_pnputil_restart(const wchar_t* pnp_id) {
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
     return (int)exit_code;
+}
+
+static int run_pnputil_restart(const wchar_t* pnp_id) {
+    if (!pnp_id || !pnp_id[0]) return -1;
+    wchar_t args[1024];
+    _snwprintf_s(args, 1024, _TRUNCATE, L"/restart-device \"%s\"", pnp_id);
+    return run_hidden_system_cmd(L"pnputil.exe", args);
+}
+
+static int set_startup_enabled(int enabled) {
+    if (enabled) {
+        run_hidden_system_cmd(L"sc.exe", L"config ControlCenter start= auto");
+        wchar_t args[1024];
+        _snwprintf_s(
+            args,
+            1024,
+            _TRUNCATE,
+            L"/Create /TN \"ControlCenterStartup\" /SC ONLOGON /RL HIGHEST /F /TR \"\\\"%s\\ControlCenter.App.exe\\\" --tray\"",
+            g_install_dir);
+        return run_hidden_system_cmd(L"schtasks.exe", args);
+    } else {
+        run_hidden_system_cmd(L"sc.exe", L"config ControlCenter start= demand");
+        run_hidden_system_cmd(L"schtasks.exe", L"/Delete /TN \"ControlCenterStartup\" /F");
+        return 0;
+    }
 }
 
 static DWORD WINAPI pipe_server_proc(LPVOID param) {
@@ -188,6 +211,10 @@ static DWORD WINAPI pipe_server_proc(LPVOID param) {
                         if (run_pnputil_restart(pnp_id) == 0)
                             reply = "OK\n";
                     }
+                } else if (strncmp(buf, "SET_STARTUP:", 12) == 0) {
+                    int enabled = (buf[12] == '1') ? 1 : 0;
+                    if (set_startup_enabled(enabled) == 0)
+                        reply = "OK\n";
                 }
                 DWORD written = 0;
                 WriteFile(pipe, reply, (DWORD)strlen(reply), &written, NULL);

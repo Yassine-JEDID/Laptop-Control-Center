@@ -173,6 +173,60 @@
             <Setter Property="BorderBrush" Value="{DynamicResource Border}" />
             <Setter Property="CaretBrush" Value="{DynamicResource Accent}" />
         </Style>
+
+        <Style TargetType="CheckBox">
+            <Setter Property="Foreground" Value="{DynamicResource Text}" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="CheckBox">
+                        <StackPanel Orientation="Horizontal" Background="Transparent" VerticalAlignment="Center">
+                            <Border x:Name="Track"
+                                    Width="44"
+                                    Height="24"
+                                    CornerRadius="12"
+                                    Background="{DynamicResource CardHover}"
+                                    BorderBrush="{DynamicResource Border}"
+                                    BorderThickness="1"
+                                    Padding="2"
+                                    VerticalAlignment="Center">
+                                <Border x:Name="Thumb"
+                                        Width="18"
+                                        Height="18"
+                                        CornerRadius="9"
+                                        Background="#FFFFFF"
+                                        BorderBrush="#22000000"
+                                        BorderThickness="1"
+                                        HorizontalAlignment="Left"
+                                        VerticalAlignment="Center" />
+                            </Border>
+                            <ContentPresenter x:Name="ContentSite"
+                                              Margin="10,0,0,0"
+                                              VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                                              RecognizesAccessKey="True" />
+                        </StackPanel>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="HasContent" Value="False">
+                                <Setter TargetName="ContentSite" Property="Visibility" Value="Collapsed" />
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Track" Property="Background" Value="{DynamicResource Accent}" />
+                                <Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource Accent}" />
+                                <Setter TargetName="Thumb" Property="HorizontalAlignment" Value="Right" />
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Track" Property="Opacity" Value="0.9" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.5" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </Window.Resources>
 
     <Border x:Name="WindowContour"
@@ -211,6 +265,12 @@
                         <StackPanel Orientation="Horizontal">
                             <TextBlock Text="&#xE7E8;" FontFamily="Segoe Fluent Icons" FontSize="17" Width="32" />
                             <TextBlock Text="Power" />
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="NavAudio" Style="{StaticResource NavButton}" Click="NavAudio_Click">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE767;" FontFamily="Segoe Fluent Icons" FontSize="17" Width="32" />
+                            <TextBlock Text="Display &amp; Audio" />
                         </StackPanel>
                     </Button>
                     <Button x:Name="NavSettings" Style="{StaticResource NavButton}" Click="NavSettings_Click">
@@ -364,13 +424,7 @@
                                         <Button x:Name="AirplaneButton" Content="✈  Airplane" Margin="6,4,0,0" Height="40" Click="AirplaneToggle_Click" Background="{DynamicResource CardHover}" Foreground="{DynamicResource Text}" BorderThickness="0" />
                                         <Button x:Name="WifiResetButton" Content="📶  Wi-Fi Reset" Margin="0,4,6,0" Height="40" Click="WifiReset_Click" Background="{DynamicResource CardHover}" Foreground="{DynamicResource Text}" BorderThickness="0" />
                                         <Button x:Name="AdGuardDnsButton" Content="🛡  AdGuard DNS" Margin="4,4,4,0" Height="40" Click="AdGuardDnsToggle_Click" Background="{DynamicResource CardHover}" Foreground="{DynamicResource Text}" BorderThickness="0" />
-                                        <Button x:Name="FullChargeOnceButton" Content="🔋  Full Charge 1×" Margin="6,4,0,0" Height="40" Click="FullChargeOnceToggle_Click" Background="{DynamicResource CardHover}" Foreground="{DynamicResource Text}" BorderThickness="0" />
                                     </UniformGrid>
-                                    <Grid Margin="0,12,0,0">
-                                        <TextBlock Text="Blue light filter" Foreground="{DynamicResource TextMuted}" FontSize="12" />
-                                        <TextBlock x:Name="BlueLightText" Text="0" HorizontalAlignment="Right" Foreground="{DynamicResource Accent}" FontWeight="SemiBold" />
-                                    </Grid>
-                                    <Slider x:Name="BlueLightSlider" Minimum="0" Maximum="10" Value="0" TickFrequency="1" IsSnapToTickEnabled="True" ValueChanged="BlueLightChanged" />
                                 </StackPanel>
                             </Border>
                             <!-- Profiles hidden for now; may be re-enabled in a future version.
@@ -624,6 +678,7 @@
                                         </Grid>
                                         <TextBlock x:Name="BatteryLimitApplyText" Text="Changes apply 2 seconds after you stop adjusting"
                                                    Margin="0,6,0,0" Foreground="{DynamicResource TextMuted}" FontSize="11" />
+                                        <Button x:Name="FullChargeOnceButton" Content="🔋  Full Charge 1×" Margin="0,12,0,0" Height="38" HorizontalAlignment="Left" Padding="14,0" Click="FullChargeOnceToggle_Click" Background="{DynamicResource CardHover}" Foreground="{DynamicResource Text}" BorderThickness="0" />
                                     </StackPanel>
                                     <Border Grid.Column="1" BorderBrush="{DynamicResource Border}" BorderThickness="1,0,0,0" Padding="20,0,0,0">
                                         <StackPanel HorizontalAlignment="Center">
@@ -656,6 +711,42 @@
                                 </Grid>
                             </Grid>
                         </Border>
+                    </Grid>
+
+                    <Grid x:Name="AudioPage" Grid.Row="1" Visibility="Collapsed">
+                        <StackPanel>
+                            <Border Style="{StaticResource StatusCard}" Margin="0,0,0,16">
+                                <StackPanel>
+                                    <TextBlock Text="Display" Foreground="{DynamicResource Text}" FontSize="20" FontWeight="SemiBold" />
+                                    <Grid Margin="0,14,0,0">
+                                        <TextBlock Text="Screen intensity" Foreground="{DynamicResource TextMuted}" FontSize="12" />
+                                        <TextBlock x:Name="ScreenIntensityText" Text="100%" HorizontalAlignment="Right" Foreground="{DynamicResource Accent}" FontWeight="SemiBold" />
+                                    </Grid>
+                                    <Slider x:Name="ScreenIntensitySlider" Minimum="0" Maximum="100" Value="100" TickFrequency="1" IsSnapToTickEnabled="True" ValueChanged="ScreenIntensityChanged" />
+                                    <Grid Margin="0,10,0,0">
+                                        <TextBlock Text="Blue light filter" Foreground="{DynamicResource TextMuted}" FontSize="12" />
+                                        <TextBlock x:Name="BlueLightText" Text="0" HorizontalAlignment="Right" Foreground="{DynamicResource Accent}" FontWeight="SemiBold" />
+                                    </Grid>
+                                    <Slider x:Name="BlueLightSlider" Minimum="0" Maximum="10" Value="0" TickFrequency="1" IsSnapToTickEnabled="True" ValueChanged="BlueLightChanged" />
+                                </StackPanel>
+                            </Border>
+                            <Border Style="{StaticResource StatusCard}">
+                                <StackPanel>
+                                    <Grid>
+                                        <StackPanel>
+                                            <TextBlock Text="Multi-Output Audio" Foreground="{DynamicResource Text}" FontSize="20" FontWeight="SemiBold" />
+                                            <TextBlock x:Name="AudioStatusText" Text="Toggle on 2 or more output devices to mirror system audio simultaneously" Margin="0,4,0,0" Foreground="{DynamicResource TextMuted}" FontSize="12" />
+                                        </StackPanel>
+                                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                            <Button x:Name="AudioRefreshButton" Content="Refresh" Height="36" Padding="14,0" Margin="0,0,14,0" Click="AudioRefresh_Click" Background="{DynamicResource CardHover}" Foreground="{DynamicResource Text}" BorderThickness="0" />
+                                            <CheckBox x:Name="MultiOutputToggle" Content="Multi-Output" VerticalAlignment="Center" Checked="MultiOutputToggle_Changed" Unchecked="MultiOutputToggle_Changed" />
+                                        </StackPanel>
+                                    </Grid>
+                                    <TextBlock Text="Keep your primary speaker or earbuds as Windows Default, toggle on any additional Bluetooth earbuds or speakers, and adjust each sound and Bluetooth sync delay slider." Margin="0,12,0,14" TextWrapping="Wrap" Foreground="{DynamicResource TextMuted}" FontSize="12" />
+                                    <StackPanel x:Name="AudioDevicesPanel" />
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
                     </Grid>
 
                     <Grid x:Name="SettingsPage" Grid.Row="1" Visibility="Collapsed">
@@ -739,7 +830,6 @@
                                 <Slider x:Name="SleepTimerSlider" Minimum="0" Maximum="600" Value="0" TickFrequency="10" IsSnapToTickEnabled="True" ValueChanged="SleepTimerChanged" />
                                 <TextBlock x:Name="SleepTimerText" Text="Off" Margin="0,8,0,18" Foreground="{DynamicResource Accent}" FontWeight="SemiBold" />
                                 <Button x:Name="RgbToggleButton" Content="Disable RGB" Height="42" Margin="0,0,0,8" Click="RgbToggle_Click" Background="{DynamicResource CardHover}" Foreground="{DynamicResource Text}" BorderThickness="0" />
-                                <CheckBox x:Name="TouchpadCheck" Content="Touchpad" Margin="0,8,0,8" Foreground="{DynamicResource Text}" Checked="TouchpadChanged" Unchecked="TouchpadChanged" />
                             </StackPanel>
                         </Border>
                         <Border Grid.Row="2" Grid.ColumnSpan="2" Style="{StaticResource StatusCard}" Margin="0,0,0,16">
@@ -766,6 +856,10 @@
                                 <StackPanel>
                                     <TextBlock Text="About" Foreground="{DynamicResource Text}" FontSize="20" FontWeight="SemiBold" />
                                     <TextBlock x:Name="AppVersionText" Text="Version 1.2" Margin="0,8,0,0" Foreground="{DynamicResource TextMuted}" />
+                                    <StackPanel Orientation="Horizontal" Margin="0,12,0,0" VerticalAlignment="Center">
+                                        <CheckBox x:Name="IgnoreUpdatesCheck" Content="Ignore updates (7 days)" Checked="IgnoreUpdatesChanged" Unchecked="IgnoreUpdatesChanged" />
+                                        <TextBlock x:Name="UpdateIgnoreStatusText" Text="" Margin="12,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource TextMuted}" FontSize="12" />
+                                    </StackPanel>
                                 </StackPanel>
                                 <Button Grid.Column="1" Content="Check for updates" Width="180" Height="42" Click="CheckUpdates_Click"
                                         Background="{DynamicResource CardHover}" Foreground="{DynamicResource Text}" BorderThickness="0" />

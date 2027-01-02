@@ -39,6 +39,9 @@ for %%V in (
     cl /nologo /O2 /W4 /LD src\native\rgb_engine.c /Fe:src\native\rgb_engine.dll /Fo:src\native\rgb_engine.obj /link user32.lib gdi32.lib winmm.lib ole32.lib
     if errorlevel 1 exit /b 1
     del /q src\native\rgb_engine.obj src\native\rgb_engine.exp src\native\rgb_engine.lib 2>nul
+    cl /nologo /O2 /W4 /LD src\native\audio_router.c /Fe:src\native\audio_router.dll /Fo:src\native\audio_router.obj /link ole32.lib avrt.lib uuid.lib
+    if errorlevel 1 exit /b 1
+    del /q src\native\audio_router.obj src\native\audio_router.exp src\native\audio_router.lib 2>nul
     cl /nologo /O2 /W4 src\native\cc_service.c /Fe:src\native\ControlCenterService.exe /Fo:src\native\cc_service.obj /link advapi32.lib wtsapi32.lib userenv.lib
     if errorlevel 1 exit /b 1
     del /q src\native\cc_service.obj 2>nul
@@ -65,9 +68,9 @@ if not defined SIGNTOOL (
     )
 )
 if defined SIGNTOOL (
-    "%SIGNTOOL%" sign /n "YassineJEDID" /fd SHA256 /td SHA256 /tr http://timestamp.digicert.com "%DIST_ROOT%\ControlCenter.App.exe" "%DIST_ROOT%\ControlCenterService.exe" "%DIST_ROOT%\rgb_engine.dll" >nul 2>nul
+    "%SIGNTOOL%" sign /n "YassineJEDID" /fd SHA256 /td SHA256 /tr http://timestamp.digicert.com "%DIST_ROOT%\ControlCenter.App.exe" "%DIST_ROOT%\ControlCenterService.exe" "%DIST_ROOT%\rgb_engine.dll" "%DIST_ROOT%\audio_router.dll" >nul 2>nul
     if errorlevel 1 (
-        "%SIGNTOOL%" sign /n "YassineJEDID" /fd SHA256 "%DIST_ROOT%\ControlCenter.App.exe" "%DIST_ROOT%\ControlCenterService.exe" "%DIST_ROOT%\rgb_engine.dll" >nul 2>nul
+        "%SIGNTOOL%" sign /n "YassineJEDID" /fd SHA256 "%DIST_ROOT%\ControlCenter.App.exe" "%DIST_ROOT%\ControlCenterService.exe" "%DIST_ROOT%\rgb_engine.dll" "%DIST_ROOT%\audio_router.dll" >nul 2>nul
     )
 )
 

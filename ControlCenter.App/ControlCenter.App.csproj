@@ -18,6 +18,7 @@
   <ItemGroup>
     <None Include="..\src\core\InsydeDCHU.dll" Link="InsydeDCHU.dll" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\src\native\rgb_engine.dll" Link="rgb_engine.dll" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\src\native\audio_router.dll" Link="audio_router.dll" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\assets\rgboff.ico" Link="rgboff.ico" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
