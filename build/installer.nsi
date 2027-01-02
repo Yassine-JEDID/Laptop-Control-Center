@@ -1,18 +1,21 @@
 ; ============================================================
 ;  Control Center — NSIS Installer Script
-;  Build from the repository root with: makensis packaging\installer\installer.nsi
+;  Build from the repository root with: build\build.cmd
+;  or: makensis "%CD%\build\installer.nsi"
 ;  Requires: NSIS 3.x  (https://nsis.sourceforge.io)
-;
-;  Compile from the repository root with:
-;    makensis "%CD%\packaging\installer\installer.nsi"
 ; ============================================================
 
 Unicode True
 
 ; ── Metadata ────────────────────────────────────────────────
-!define ROOT_DIR        "${__FILEDIR__}\..\.."
+!define ROOT_DIR        "${__FILEDIR__}\.."
+!ifndef APP_VERSION
+  !searchparse /file "${__FILEDIR__}\version.txt" "" APP_VERSION
+!endif
+!ifndef DIST_ROOT
+  !define DIST_ROOT "${ROOT_DIR}\artifacts\dist\ControlCenter-v${APP_VERSION}"
+!endif
 !define APP_NAME        "Control Center"
-!define APP_VERSION     "3.01"
 !define APP_PUBLISHER   "YassineJEDID"
 !define APP_EXE         "ControlCenter.App.exe"
 !define INSTALL_DIR     "$PROGRAMFILES64\${APP_NAME}"
@@ -20,7 +23,7 @@ Unicode True
 
 ; ── General ─────────────────────────────────────────────────
 Name            "${APP_NAME}"
-OutFile         "${ROOT_DIR}\artifacts\Control Center Setup.exe"
+OutFile         "${ROOT_DIR}\artifacts\Control Center Setup v${APP_VERSION}.exe"
 InstallDir      "${INSTALL_DIR}"
 InstallDirRegKey HKLM "${REG_KEY}" "InstallLocation"
 RequestExecutionLevel admin
@@ -28,8 +31,11 @@ SetCompressor   /SOLID lzma
 BrandingText    "${APP_PUBLISHER}"
 
 ; ── Version Info (PE Metadata) ───────────────────────────────
-VIProductVersion "3.0.1.0"
-VIFileVersion    "3.0.1.0"
+!ifndef PE_VERSION
+  !define PE_VERSION "${APP_VERSION}.0"
+!endif
+VIProductVersion "${PE_VERSION}"
+VIFileVersion    "${PE_VERSION}"
 VIAddVersionKey  "ProductName"     "${APP_NAME}"
 VIAddVersionKey  "CompanyName"     "${APP_PUBLISHER}"
 VIAddVersionKey  "FileDescription" "${APP_NAME} Installer"
@@ -49,7 +55,7 @@ UninstallIcon   "${ROOT_DIR}\assets\rgboff.ico"
 !define MUI_ICON                        "${ROOT_DIR}\assets\rgboff.ico"
 !define MUI_UNICON                      "${ROOT_DIR}\assets\rgboff.ico"
 !define MUI_WELCOMEPAGE_TITLE           "Welcome to ${APP_NAME} Setup"
-!define MUI_WELCOMEPAGE_TEXT            "This wizard will install ${APP_NAME} ${APP_VERSION} on your computer.$\n$\nClick Next to continue."
+!define MUI_WELCOMEPAGE_TEXT            "This wizard will install ${APP_NAME} v${APP_VERSION} on your computer.$\n$\nClick Next to continue."
 !define MUI_FINISHPAGE_RUN              "$INSTDIR\${APP_EXE}"
 !define MUI_FINISHPAGE_RUN_TEXT         "Launch ${APP_NAME}"
 !define MUI_ABORTWARNING
@@ -74,14 +80,21 @@ Section "!${APP_NAME} (required)" SecMain
 
   SectionIn RO   ; read-only = cannot be unchecked
 
-  ; Stop/remove any legacy Python background service from v1/early v2 installs
-  ExecWait 'taskkill /f /im "${APP_EXE}"'
-  ExecWait 'taskkill /f /im "ControlCenter.exe"'
+  ; Stop/remove any existing service and running app before overwriting
   nsExec::ExecToLog 'sc stop ControlCenter'
   nsExec::ExecToLog 'sc delete ControlCenter'
+  ExecWait 'taskkill /f /im "ControlCenterService.exe"'
+  ExecWait 'taskkill /f /im "${APP_EXE}"'
+  ExecWait 'taskkill /f /im "ControlCenter.exe"'
 
   SetOutPath "$INSTDIR"
-  File /r "${ROOT_DIR}\artifacts\dist\ControlCenter-v3.01\*.*"
+  File /r "${DIST_ROOT}\*.*"
+
+  ; Install and start the lightweight C watchdog/background service
+  nsExec::ExecToLog 'sc create ControlCenter binPath= "\"$INSTDIR\ControlCenterService.exe\"" start= auto DisplayName= "Control Center Service"'
+  nsExec::ExecToLog 'sc description ControlCenter "Keeps Control Center running in the background and handles privileged hardware tasks."'
+  nsExec::ExecToLog 'sc failure ControlCenter reset= 86400 actions= restart/5000/restart/5000/restart/10000'
+  nsExec::ExecToLog 'sc start ControlCenter'
 
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 
@@ -143,9 +156,10 @@ SectionEnd
 ; ── Uninstaller ─────────────────────────────────────────────
 Section "Uninstall"
 
-  ExecWait 'taskkill /f /im "${APP_EXE}"'
   nsExec::ExecToLog 'sc stop ControlCenter'
   nsExec::ExecToLog 'sc delete ControlCenter'
+  ExecWait 'taskkill /f /im "ControlCenterService.exe"'
+  ExecWait 'taskkill /f /im "${APP_EXE}"'
 
   RMDir /r "$INSTDIR"
 

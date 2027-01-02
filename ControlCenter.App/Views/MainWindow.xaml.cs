@@ -82,6 +82,7 @@ public partial class MainWindow : Window
     private (int Cpu, int Gpu)? _lastAppliedFanDuty;
     private int _lastCpuTemp = 50;
     private int _lastGpuTemp = 50;
+    private DateTime _lastNvmlGpuTempUtc = DateTime.MinValue;
     private bool? _lastOnAc;
     private int? _acPowerModeBeforeBattery;
     private readonly int[] _cpuCurveDraft = [15, 25, 35, 50, 70, 85, 100];
@@ -169,6 +170,9 @@ public partial class MainWindow : Window
         public BitmapInfoHeader Header;
         public uint Color;
     }
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
 
     [DllImport("user32.dll")]
     private static extern IntPtr GetDC(IntPtr hwnd);
@@ -304,8 +308,18 @@ public partial class MainWindow : Window
                 $"{DateTime.Now:O} MainWindow initialized{Environment.NewLine}");
 
         InitializeTray();
+        IsVisibleChanged += (_, _) =>
+        {
+            SetUiPollingActive(IsVisible);
+            if (IsVisible)
+            {
+                _ = PollSystemTelemetryAsync();
+                _ = PollStatusAsync();
+            }
+        };
+        Program.StartShowWindowListener(() => Dispatcher.BeginInvoke(ShowWindowFromTray));
         InstallLockKeyHook();
-        RefreshProfiles();
+        // RefreshProfiles();
         RestoreState();
         RefreshFavoriteColors();
         SelectKeyboard();
@@ -350,13 +364,14 @@ public partial class MainWindow : Window
         SleepTimerSlider.Value = _state.SleepTimer;
         BatteryLowerSlider.Value = Math.Clamp(_state.BatteryChargeLower, BatteryLowerSlider.Minimum, BatteryLowerSlider.Maximum);
         BatteryUpperSlider.Value = Math.Clamp(_state.BatteryChargeUpper, BatteryUpperSlider.Minimum, BatteryUpperSlider.Maximum);
-        UpdateColorWheelCursor(_state.R, _state.G, _state.B);
+        UpdateColorDisplay(_state.R, _state.G, _state.B);
         UpdateCurrentColorHex();
         UpdateBrightnessCursor();
         BrightnessText.Text = _state.Brightness.ToString();
         SpeedText.Text = $"{_state.Speed / 1.5:0.0}×";
         FanOffsetText.Text = $"+{_state.FanOffset}%";
         SleepTimerText.Text = _state.SleepTimer == 0 ? "Off" : $"{_state.SleepTimer}s";
+        UpdateIdleLabels();
 
         RgbEngineClient.SetColor(_state.R, _state.G, _state.B, persist: false);
         RgbEngineClient.SetSpeed(_state.Speed);
@@ -413,7 +428,15 @@ public partial class MainWindow : Window
         SetUiPollingActive(IsVisible);
         if (IsVisible)
             _ = PollSystemTelemetryAsync();
-        await PollStatusAsync();
+
+        // Retry initial hardware reads briefly until EC/InsydeDCHU returns valid fan & battery data.
+        for (var attempt = 0; attempt < 4; attempt++)
+        {
+            await PollStatusAsync();
+            if (IsValidTemperature(_lastCpuTemp) && BatteryUpperSlider.Value > 0)
+                break;
+            await Task.Delay(250);
+        }
     }
 
     private async Task ApplyRestoredHardwareStateAsync()
@@ -580,8 +603,9 @@ public partial class MainWindow : Window
 
         if (gpu?.TemperatureC is int gpuTemperature)
         {
-            var text = $"{gpuTemperature}°C";
-            CoolingGpuTempText.Text = text;
+            _lastGpuTemp = gpuTemperature;
+            _lastNvmlGpuTempUtc = DateTime.UtcNow;
+            CoolingGpuTempText.Text = $"{gpuTemperature}°C";
         }
 
         VramUsageText.Text = FormatMemory(gpu?.Memory);
@@ -675,6 +699,40 @@ public partial class MainWindow : Window
         Canvas.SetTop(BatteryUpperLabel, Math.Clamp(upperY - 8, 0, BatteryLevelCanvas.Height - 16));
         Canvas.SetTop(BatteryLowerLabel, Math.Clamp(lowerY - 8, 0, BatteryLevelCanvas.Height - 16));
         UpdateBatteryRangeMarkers();
+        UpdateBatteryProfileSelection(lower, upper);
+    }
+
+    private void UpdateBatteryProfileSelection(int lower, int upper)
+    {
+        _syncingBatteryLimits = true;
+        try
+        {
+            if (lower == 95 && upper == 100)
+                BatteryMaxRadio.IsChecked = true;
+            else if (lower == 70 && upper == 80)
+                BatteryRecommendedRadio.IsChecked = true;
+            else
+                BatteryCustomRadio.IsChecked = true;
+        }
+        finally
+        {
+            _syncingBatteryLimits = false;
+        }
+    }
+
+    private void BatteryProfile_Checked(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded || _syncingBatteryLimits) return;
+        if (sender == BatteryMaxRadio)
+        {
+            _state = _state with { BatteryChargeEnabled = true, BatteryChargeLower = 95, BatteryChargeUpper = 100 };
+            ApplyBatteryLimitUiAndHardware(95, 100, "Max (95%–100%)");
+        }
+        else if (sender == BatteryRecommendedRadio)
+        {
+            _state = _state with { BatteryChargeEnabled = true, BatteryChargeLower = 70, BatteryChargeUpper = 80 };
+            ApplyBatteryLimitUiAndHardware(70, 80, "Recommended (70%–80%)");
+        }
     }
 
     private void UpdateBatteryRangeMarkers()
@@ -797,14 +855,16 @@ public partial class MainWindow : Window
             var cpuTemp = ReadInt(fanData, "cpu_temp", -1);
             var gpuTemp = ReadInt(fanData, "gpu_temp", -1);
             if (IsValidTemperature(cpuTemp)) _lastCpuTemp = cpuTemp;
-            if (IsValidTemperature(gpuTemp)) _lastGpuTemp = gpuTemp;
+            var hasRecentNvml = (DateTime.UtcNow - _lastNvmlGpuTempUtc).TotalSeconds < 5;
+            if (!hasRecentNvml && IsValidTemperature(gpuTemp))
+                _lastGpuTemp = gpuTemp;
             if (_state.FanMode == 6)
                 ApplySoftwareFanCurves();
             if (!IsVisible) return;
             var cpuRpm = ReadInt(fanData, "CPU_FAN_rpm", -1);
             var gpuRpm = ReadInt(fanData, "GPU_FAN_rpm", -1);
             CoolingCpuTempText.Text = IsValidTemperature(cpuTemp) ? $"{cpuTemp}°C" : "--°C";
-            if (IsValidTemperature(gpuTemp))
+            if (!hasRecentNvml && IsValidTemperature(gpuTemp))
                 CoolingGpuTempText.Text = $"{gpuTemp}°C";
             CpuFanSpeedText.Text = cpuRpm >= 0 ? $"{cpuRpm:N0} RPM" : "-- RPM";
             GpuFanSpeedText.Text = gpuRpm >= 0 ? $"{gpuRpm:N0} RPM" : "-- RPM";
@@ -1010,7 +1070,7 @@ public partial class MainWindow : Window
 
     private void UpdateColorDisplay(byte red, byte green, byte blue)
     {
-        if (!IsVisible) return;
+        if (!IsVisible && _intensityBrush is not null) return;
 
         var color = System.Windows.Media.Color.FromRgb(red, green, blue);
         if (_intensityBrush is null || _intensityColorStop is null)
@@ -1265,7 +1325,7 @@ public partial class MainWindow : Window
     private static HttpClient CreateUpdateHttpClient()
     {
         var client = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("ControlCenter/3.01");
+        client.DefaultRequestHeaders.UserAgent.ParseAdd($"ControlCenter/{GetApplicationVersion()}");
         client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
         return client;
     }
@@ -2383,7 +2443,40 @@ public partial class MainWindow : Window
                     lower == (int)Math.Round(BatteryLowerSlider.Value) &&
                     upper == (int)Math.Round(BatteryUpperSlider.Value);
                 if (limitsMatchCurrentValues)
+                {
                     _batteryLimitsDirty = false;
+                    var ecLimits = _pipe.Send(new { cmd = "GET_BATTERY_CHARGE_LIMIT" });
+                    if (ecLimits is JsonElement ecJson &&
+                        ecJson.TryGetProperty("data", out var ecData) &&
+                        ecData.ValueKind == JsonValueKind.Object)
+                    {
+                        var ecLower = ReadInt(ecData, "lower", lower);
+                        var ecUpper = ReadInt(ecData, "upper", upper);
+                        if (ecLower > 0 && ecUpper > ecLower)
+                        {
+                            lower = ecLower;
+                            upper = ecUpper;
+                            _syncingBatteryLimits = true;
+                            try
+                            {
+                                BatteryLowerSlider.Value = lower;
+                                BatteryUpperSlider.Value = upper;
+                                _state = _state with
+                                {
+                                    BatteryChargeEnabled = true,
+                                    BatteryChargeLower = lower,
+                                    BatteryChargeUpper = upper
+                                };
+                                QueueSave();
+                            }
+                            finally
+                            {
+                                _syncingBatteryLimits = false;
+                            }
+                            UpdateBatteryLimitMarkers();
+                        }
+                    }
+                }
                 BatteryLimitApplyText.Text = limitsMatchCurrentValues
                     ? $"Applied {lower}%–{upper}%"
                     : "New limits pending; applying in 2 seconds…";
@@ -2547,13 +2640,19 @@ public partial class MainWindow : Window
             var taskRun = File.Exists(appHostPath)
                 ? $"\\\"{appHostPath}\\\" --tray"
                 : $"\\\"{Environment.ProcessPath ?? "dotnet"}\\\" \\\"{Assembly.GetExecutingAssembly().Location}\\\" --tray";
-            var exitCode = RunSchtasks($"/Create /TN \"{StartupTaskName}\" /TR \"{taskRun}\" /SC ONLOGON /RL HIGHEST /F", out var error);
+            var arguments = $"/Create /TN \"{StartupTaskName}\" /TR \"{taskRun}\" /SC ONLOGON /RL HIGHEST /F";
+            var exitCode = RunSchtasks(arguments, out var error);
+            if (exitCode != 0 && error.Contains("Access is denied", StringComparison.OrdinalIgnoreCase))
+                exitCode = RunSchtasksElevated(arguments, out error);
             if (exitCode != 0)
                 throw new UnauthorizedAccessException(string.IsNullOrWhiteSpace(error) ? $"schtasks exited with code {exitCode}." : error.Trim());
         }
         else
         {
-            RunSchtasks($"/Delete /TN \"{StartupTaskName}\" /F");
+            var arguments = $"/Delete /TN \"{StartupTaskName}\" /F";
+            var exitCode = RunSchtasks(arguments, out var error);
+            if (exitCode != 0 && error.Contains("Access is denied", StringComparison.OrdinalIgnoreCase))
+                RunSchtasksElevated(arguments, out _);
         }
     }
 
@@ -2580,6 +2679,45 @@ public partial class MainWindow : Window
         return process.ExitCode;
     }
 
+    private static int RunSchtasksElevated(string arguments, out string error)
+    {
+        try
+        {
+            using var process = Process.Start(new ProcessStartInfo
+            {
+                FileName = "schtasks.exe",
+                Arguments = arguments,
+                UseShellExecute = true,
+                Verb = "runas",
+                WindowStyle = ProcessWindowStyle.Hidden
+            });
+            if (process is null)
+            {
+                error = "Failed to launch elevated schtasks.exe.";
+                return -1;
+            }
+            process.WaitForExit(15000);
+            error = process.ExitCode == 0 ? string.Empty : $"Elevated schtasks exited with code {process.ExitCode}.";
+            return process.ExitCode;
+        }
+        catch (System.ComponentModel.Win32Exception ex)
+        {
+            error = ex.Message;
+            return ex.NativeErrorCode;
+        }
+    }
+
+    private void UpdateIdleLabels()
+    {
+        var t1 = (int)Math.Round(IdleT1Slider.Value);
+        var t2 = (int)Math.Round(IdleT2Slider.Value);
+        IdleT1Text.Text = FormatDurationSeconds(t1);
+        IdleT2Text.Text = FormatDurationSeconds(t2);
+    }
+
+    private static string FormatDurationSeconds(int seconds) =>
+        seconds >= 60 ? $"{seconds / 60}m {seconds % 60}s" : $"{seconds}s";
+
     private void IdleSettingsChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
         if (!IsLoaded) return;
@@ -2588,6 +2726,7 @@ public partial class MainWindow : Window
             IdleT1 = (int)Math.Round(IdleT1Slider.Value),
             IdleT2 = (int)Math.Round(IdleT2Slider.Value)
         };
+        UpdateIdleLabels();
         QueueSave();
         SendIdleConfig();
     }
@@ -3058,6 +3197,20 @@ public partial class MainWindow : Window
 
     private async void CheckUpdates_Click(object sender, RoutedEventArgs e)
     {
+        var nowUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        if (_state.IgnoreUpdatesUntilUnix > nowUnix)
+        {
+            var untilLocal = DateTimeOffset.FromUnixTimeSeconds(_state.IgnoreUpdatesUntilUnix).ToLocalTime();
+            var checkAnyway = System.Windows.MessageBox.Show(
+                this,
+                $"Updates are ignored until {untilLocal:g}. Check for updates anyway?",
+                "Updates",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Information);
+            if (checkAnyway != MessageBoxResult.Yes)
+                return;
+        }
+
         var updateButton = sender as System.Windows.Controls.Button;
         if (updateButton is not null)
             updateButton.IsEnabled = false;
@@ -3106,11 +3259,12 @@ public partial class MainWindow : Window
                 }
             }
 
+            var latestText = normalizedLatest.Build > 0 ? normalizedLatest.ToString(3) : normalizedLatest.ToString(2);
             var update = System.Windows.MessageBox.Show(
                 this,
-                $"Version {normalizedLatest.ToString(2)} is available. Download the installer from GitHub?",
+                $"Version {latestText} is available.\n\nYes: Download installer from GitHub\nNo: Ignore updates for 7 days\nCancel: Dismiss",
                 "Update available",
-                MessageBoxButton.YesNo,
+                MessageBoxButton.YesNoCancel,
                 MessageBoxImage.Information);
             if (update == MessageBoxResult.Yes)
             {
@@ -3119,6 +3273,11 @@ public partial class MainWindow : Window
                     FileName = downloadUrl,
                     UseShellExecute = true
                 });
+            }
+            else if (update == MessageBoxResult.No)
+            {
+                _state = _state with { IgnoreUpdatesUntilUnix = DateTimeOffset.UtcNow.AddDays(7).ToUnixTimeSeconds() };
+                QueueSave();
             }
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or InvalidDataException or FormatException or JsonException or System.ComponentModel.Win32Exception)
@@ -3132,9 +3291,21 @@ public partial class MainWindow : Window
         }
     }
 
-    private static string GetApplicationVersion() =>
-        Assembly.GetExecutingAssembly().GetName().Version?.ToString(2) ?? "Unknown";
+    private static string GetApplicationVersion()
+    {
+        var asm = Assembly.GetExecutingAssembly();
+        var info = asm.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+        if (!string.IsNullOrWhiteSpace(info))
+        {
+            var plusIndex = info.IndexOf('+');
+            return plusIndex > 0 ? info[..plusIndex] : info;
+        }
+        var version = asm.GetName().Version;
+        if (version is null) return "Unknown";
+        return version.Build > 0 ? version.ToString(3) : version.ToString(2);
+    }
 
+    /* Profiles hidden for now; may be re-enabled in a future version.
     private void RefreshProfiles()
     {
         ProfileCombo.ItemsSource = AppStateStore.LoadProfiles().Keys.ToArray();
@@ -3181,6 +3352,7 @@ public partial class MainWindow : Window
         AppStateStore.SaveProfiles(profiles);
         RefreshProfiles();
     }
+    */
 
     private void RgbToggle_Click(object sender, RoutedEventArgs e) =>
         SetRgbEnabled(!_state.RgbEnabled);
@@ -3417,15 +3589,8 @@ public partial class MainWindow : Window
         }
     }
 
-    private void ToggleWindowVisibility()
+    private void ShowWindowFromTray()
     {
-        if (IsVisible && WindowState != WindowState.Minimized)
-        {
-            SetUiPollingActive(false);
-            Hide();
-            return;
-        }
-
         Show();
         if (WindowState == WindowState.Minimized)
             WindowState = WindowState.Normal;
@@ -3437,6 +3602,27 @@ public partial class MainWindow : Window
         UpdateLockKeyIndicators(force: true);
         _ = PollSystemTelemetryAsync();
         _ = PollStatusAsync();
+    }
+
+    private bool IsWindowOnTop()
+    {
+        var handle = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+        return handle != IntPtr.Zero && GetForegroundWindow() == handle;
+    }
+
+    private void ToggleWindowVisibility()
+    {
+        if (IsVisible && WindowState != WindowState.Minimized)
+        {
+            if (IsWindowOnTop())
+            {
+                SetUiPollingActive(false);
+                Hide();
+                return;
+            }
+        }
+
+        ShowWindowFromTray();
     }
 
     private void InstallLockKeyHook()
@@ -3500,6 +3686,7 @@ public partial class MainWindow : Window
     {
         _osdWindow?.ShutdownOsd();
         _osdWindow = null;
+        Program.StopShowWindowListener();
         RgbEngineClient.Shutdown();
         if (_state.BlueLightFilter > 0)
             ApplyBlueLightGamma(0);

@@ -4,6 +4,7 @@
 #include "rgb_engine.h"
 
 #include <windows.h>
+#include <objbase.h>
 #include <d3d11.h>
 #include <dxgi1_2.h>
 #include <mmsystem.h>
@@ -14,6 +15,7 @@
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "winmm.lib")
+#pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dxgi.lib")
 #pragma comment(lib, "dxguid.lib")
@@ -61,6 +63,7 @@ static const RgbColor RANDOM_PALETTE[24] = {
 };
 
 static CRITICAL_SECTION g_lock;
+static CRITICAL_SECTION g_dchu_lock;
 static int g_lock_ready = 0;
 
 static HMODULE g_dchu_mod = NULL;
@@ -98,6 +101,8 @@ static IDXGIOutputDuplication* g_dxgi_dup = NULL;
 static ID3D11Texture2D* g_dxgi_staging = NULL;
 static UINT g_dxgi_width = 0;
 static UINT g_dxgi_height = 0;
+static int g_dxgi_has_frame = 0;
+static int g_dxgi_timeout_count = 0;
 
 /* Animation & filter state (worker thread only) */
 static double g_phase = 0.0;
@@ -132,6 +137,7 @@ static double clamp_d(double v, double lo, double hi) {
 
 static void hw_send_rgb(uint8_t r, uint8_t g, uint8_t b, int persist) {
     if (!g_set_dchu_data) return;
+    EnterCriticalSection(&g_dchu_lock);
     uint8_t buf[4] = {g, r, b, 240};
     g_set_dchu_data(103, buf, 4);
     if (persist && g_write_app_settings) {
@@ -140,6 +146,7 @@ static void hw_send_rgb(uint8_t r, uint8_t g, uint8_t b, int persist) {
         g_write_app_settings(2, 81, 3, rgb);
         g_write_app_settings(2, 32, 1, &mode);
     }
+    LeaveCriticalSection(&g_dchu_lock);
 }
 
 static void push_rgb(uint8_t r, uint8_t g, uint8_t b, int force_persist) {
@@ -180,6 +187,8 @@ static void dispose_dxgi_capture(void) {
     }
     g_dxgi_width = 0;
     g_dxgi_height = 0;
+    g_dxgi_has_frame = 0;
+    g_dxgi_timeout_count = 0;
 }
 
 static void dispose_capture_surface(void) {
@@ -346,7 +355,7 @@ static void accumulate_hue_sample(HueBucket* buckets, int* sample_count, int red
     int cmax = red > green ? (red > blue ? red : blue) : (green > blue ? green : blue);
     int cmin = red < green ? (red < blue ? red : blue) : (green < blue ? green : blue);
     int chroma = cmax - cmin;
-    if (chroma <= 30 || (cmax >= 235 && chroma <= 45))
+    if (chroma <= 18 || (cmax >= 240 && chroma <= 30))
         return;
 
     double h;
@@ -371,7 +380,7 @@ static void accumulate_hue_sample(HueBucket* buckets, int* sample_count, int red
 }
 
 static int finalize_hue_buckets(const HueBucket* buckets, int sample_count, RgbColor* out_color) {
-    if (sample_count < 10)
+    if (sample_count < 3)
         return 0;
 
     int best = 0;
@@ -408,6 +417,12 @@ static int capture_screen_rgb_dxgi(int sweep, double phase, RgbColor* out_color,
     IDXGIResource* desktop_res = NULL;
     HRESULT hr = IDXGIOutputDuplication_AcquireNextFrame(g_dxgi_dup, 0, &frame_info, &desktop_res);
     if (hr == DXGI_ERROR_WAIT_TIMEOUT) {
+        g_dxgi_timeout_count++;
+        if (!g_dxgi_has_frame || g_dxgi_timeout_count >= 10) {
+            if (g_dxgi_timeout_count >= 20)
+                dispose_dxgi_capture();
+            return 0;
+        }
         *out_unchanged = 1;
         return 1;
     }
@@ -415,6 +430,8 @@ static int capture_screen_rgb_dxgi(int sweep, double phase, RgbColor* out_color,
         dispose_dxgi_capture();
         return 0;
     }
+    g_dxgi_has_frame = 1;
+    g_dxgi_timeout_count = 0;
 
     int ok = 0;
     ID3D11Texture2D* desktop_tex = NULL;
@@ -578,6 +595,7 @@ static int step_screen_filter(double dt, EffectKind effect, double effect_speed)
 
 static DWORD WINAPI worker_proc(LPVOID param) {
     (void)param;
+    HRESULT com_hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
     LARGE_INTEGER freq;
     QueryPerformanceFrequency(&freq);
     double last_sec = qpc_seconds(freq);
@@ -738,6 +756,8 @@ static DWORD WINAPI worker_proc(LPVOID param) {
     dispose_capture_surface();
     if (timer_active)
         timeEndPeriod(1);
+    if (SUCCEEDED(com_hr))
+        CoUninitialize();
     return 0;
 }
 
@@ -759,6 +779,7 @@ RGB_API int __cdecl rgb_init(const wchar_t* dchu_dll_path) {
 
     if (!g_lock_ready) {
         InitializeCriticalSection(&g_lock);
+        InitializeCriticalSection(&g_dchu_lock);
         g_lock_ready = 1;
     }
 
@@ -856,12 +877,14 @@ RGB_API void __cdecl rgb_set_speed(double speed) {
 }
 
 RGB_API void __cdecl rgb_set_brightness(uint8_t brightness, int persist) {
-    if (!g_set_dchu_data) return;
+    if (!g_set_dchu_data || !g_lock_ready) return;
+    EnterCriticalSection(&g_dchu_lock);
     uint8_t buf[4] = {brightness, 0, 0, 244};
     g_set_dchu_data(103, buf, 4);
     if (persist && g_write_app_settings) {
         g_write_app_settings(2, 35, 1, &brightness);
     }
+    LeaveCriticalSection(&g_dchu_lock);
 }
 
 RGB_API void __cdecl rgb_set_enabled(int enabled) {
@@ -874,12 +897,14 @@ RGB_API void __cdecl rgb_set_enabled(int enabled) {
         SetEvent(g_wake_event);
 
     if (g_set_dchu_data) {
+        EnterCriticalSection(&g_dchu_lock);
         uint8_t flag = enabled ? 0 : 1;
         uint8_t buf[4] = {flag, 0, 0, 243};
         g_set_dchu_data(103, buf, 4);
         if (g_write_app_settings) {
             g_write_app_settings(2, 34, 1, &flag);
         }
+        LeaveCriticalSection(&g_dchu_lock);
     }
 }
 

@@ -47,6 +47,7 @@ internal sealed record AppState
     public bool SeparateFanCurves { get; init; }
     public int[] CpuFanCurve { get; init; } = [15, 25, 35, 50, 70, 85, 100];
     public int[] GpuFanCurve { get; init; } = [15, 25, 35, 50, 70, 85, 100];
+    public long IgnoreUpdatesUntilUnix { get; init; }
 }
 
 internal static class AppStateStore
@@ -117,6 +118,7 @@ internal static class AppStateStore
             var separateFanCurves = false;
             var cpuFanCurve = new[] { 15, 25, 35, 50, 70, 85, 100 };
             var gpuFanCurve = new[] { 15, 25, 35, 50, 70, 85, 100 };
+            var ignoreUpdatesUntilUnix = 0L;
 
             var settingsLoaded = TryRead(SettingsPath, out var settings);
             if (settingsLoaded)
@@ -162,6 +164,8 @@ internal static class AppStateStore
                 separateFanCurves = ReadBool(settings, "separate_fan_curves", separateFanCurves);
                 cpuFanCurve = ReadFanCurve(settings, "cpu_fan_curve", cpuFanCurve);
                 gpuFanCurve = ReadFanCurve(settings, "gpu_fan_curve", gpuFanCurve);
+                if (settings.TryGetProperty("ignore_updates_until_unix", out var ignoreProp) && ignoreProp.TryGetInt64(out var ignoreVal))
+                    ignoreUpdatesUntilUnix = ignoreVal;
             }
             if (themeMode is not ("light" or "dark" or "system" or "custom"))
                 themeMode = "system";
@@ -220,6 +224,7 @@ internal static class AppStateStore
                 , SeparateFanCurves = separateFanCurves
                 , CpuFanCurve = cpuFanCurve
                 , GpuFanCurve = gpuFanCurve
+                , IgnoreUpdatesUntilUnix = ignoreUpdatesUntilUnix
             };
         }
     }
@@ -310,6 +315,7 @@ internal static class AppStateStore
             map["effect"] = JsonSerializer.SerializeToElement(state.Effect);
             map["speed"] = JsonSerializer.SerializeToElement(state.Speed);
             map["effect_speeds"] = JsonSerializer.SerializeToElement(state.EffectSpeeds);
+            map["ignore_updates_until_unix"] = JsonSerializer.SerializeToElement(state.IgnoreUpdatesUntilUnix);
 
             File.WriteAllText(SettingsPath, JsonSerializer.Serialize(map, IndentedJsonOptions));
 

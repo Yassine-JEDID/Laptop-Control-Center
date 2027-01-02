@@ -3,7 +3,7 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>
-    <Version>3.0.1</Version>
+    <Version Condition="'$(Version)' == ''">$([System.IO.File]::ReadAllText('$(MSBuildProjectDirectory)\..\build\version.txt').Trim())</Version>
     <Company>YassineJEDID</Company>
     <Authors>YassineJEDID</Authors>
     <Product>Control Center</Product>

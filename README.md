@@ -16,7 +16,7 @@ Run commands from the repository root.
 
 ```powershell
 dotnet build ControlCenter.App\ControlCenter.App.csproj -c Release
-.\scripts\build.cmd
+.\build\build.cmd
 ```
 
 The build script publishes the self-contained WPF application, packages the Python launcher with Nuitka, and invokes NSIS when it is installed in a standard location or available on `PATH`.

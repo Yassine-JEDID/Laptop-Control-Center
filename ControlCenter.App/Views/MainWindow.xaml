@@ -373,6 +373,7 @@
                                     <Slider x:Name="BlueLightSlider" Minimum="0" Maximum="10" Value="0" TickFrequency="1" IsSnapToTickEnabled="True" ValueChanged="BlueLightChanged" />
                                 </StackPanel>
                             </Border>
+                            <!-- Profiles hidden for now; may be re-enabled in a future version.
                             <Border Style="{StaticResource StatusCard}" Margin="0,0,0,0">
                                 <StackPanel>
                                     <TextBlock Text="Profiles" Foreground="{DynamicResource Text}" FontSize="18" FontWeight="SemiBold" />
@@ -382,6 +383,7 @@
                                     <Button Content="Delete profile" Height="38" Click="DeleteProfile_Click" Background="{DynamicResource CardHover}" Foreground="{DynamicResource Text}" BorderThickness="0" />
                                 </StackPanel>
                             </Border>
+                            -->
                         </StackPanel>
                     </Grid>
 
@@ -600,10 +602,10 @@
                                         <ColumnDefinition Width="*" />
                                     </Grid.ColumnDefinitions>
                                     <StackPanel Grid.Column="0" Margin="0,0,16,0">
-                                        <TextBlock Text="Charge profile (coming soon)" Margin="0,0,0,8" Foreground="{DynamicResource TextMuted}" FontSize="12" />
-                                        <RadioButton Content="Max" GroupName="BatteryProfile" IsEnabled="False" Margin="0,2" Foreground="{DynamicResource TextMuted}" />
-                                        <RadioButton Content="Recommended" GroupName="BatteryProfile" IsEnabled="False" Margin="0,2" Foreground="{DynamicResource TextMuted}" />
-                                        <RadioButton Content="Custom" GroupName="BatteryProfile" IsEnabled="False" IsChecked="True" Margin="0,2" Foreground="{DynamicResource TextMuted}" />
+                                        <TextBlock Text="Charge profile" Margin="0,0,0,8" Foreground="{DynamicResource TextMuted}" FontSize="12" />
+                                        <RadioButton x:Name="BatteryMaxRadio" Content="Max (95%–100%)" GroupName="BatteryProfile" Margin="0,2" Foreground="{DynamicResource Text}" Checked="BatteryProfile_Checked" />
+                                        <RadioButton x:Name="BatteryRecommendedRadio" Content="Recommended (70%–80%)" GroupName="BatteryProfile" Margin="0,2" Foreground="{DynamicResource Text}" Checked="BatteryProfile_Checked" />
+                                        <RadioButton x:Name="BatteryCustomRadio" Content="Custom" GroupName="BatteryProfile" IsChecked="True" Margin="0,2" Foreground="{DynamicResource Text}" Checked="BatteryProfile_Checked" />
                                         <TextBlock Text="Custom charge range" Margin="0,12,0,0" Foreground="{DynamicResource TextMuted}" FontSize="12" />
                                         <Canvas x:Name="BatteryRangeCanvas" Height="36" Margin="0,2,0,0" Background="Transparent"
                                                 SizeChanged="BatteryRangeCanvas_SizeChanged"
@@ -717,9 +719,15 @@
                                           Foreground="{DynamicResource Text}" Checked="StartOnBootChanged" Unchecked="StartOnBootChanged" />
                                 <CheckBox x:Name="IdleRgbCheck" Content="Idle RGB control" Margin="0,18,0,12" Foreground="{DynamicResource Text}" Checked="SettingsCheckChanged" Unchecked="SettingsCheckChanged" />
                                 <CheckBox x:Name="BatterySaveCheck" Content="Power saving on battery" Margin="0,0,0,18" Foreground="{DynamicResource Text}" Checked="SettingsCheckChanged" Unchecked="SettingsCheckChanged" />
-                                <TextBlock Text="Dim after (seconds)" Foreground="{DynamicResource TextMuted}" FontSize="12" />
+                                <Grid>
+                                    <TextBlock Text="Dim after" Foreground="{DynamicResource TextMuted}" FontSize="12" />
+                                    <TextBlock x:Name="IdleT1Text" Text="60s" HorizontalAlignment="Right" Foreground="{DynamicResource Accent}" FontWeight="SemiBold" FontSize="12" />
+                                </Grid>
                                 <Slider x:Name="IdleT1Slider" Minimum="10" Maximum="600" Value="60" TickFrequency="10" IsSnapToTickEnabled="True" ValueChanged="IdleSettingsChanged" />
-                                <TextBlock Text="Turn off after (seconds)" Margin="0,12,0,0" Foreground="{DynamicResource TextMuted}" FontSize="12" />
+                                <Grid Margin="0,12,0,0">
+                                    <TextBlock Text="Turn off after" Foreground="{DynamicResource TextMuted}" FontSize="12" />
+                                    <TextBlock x:Name="IdleT2Text" Text="300s" HorizontalAlignment="Right" Foreground="{DynamicResource Accent}" FontWeight="SemiBold" FontSize="12" />
+                                </Grid>
                                 <Slider x:Name="IdleT2Slider" Minimum="30" Maximum="1800" Value="300" TickFrequency="30" IsSnapToTickEnabled="True" ValueChanged="IdleSettingsChanged" />
                             </StackPanel>
                         </Border>

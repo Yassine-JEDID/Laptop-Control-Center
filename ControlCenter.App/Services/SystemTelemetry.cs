@@ -394,8 +394,13 @@ internal static class SystemTelemetry
         if (_getUtilization is not null && _getUtilization(_gpuHandle, out var utilization) == 0)
             usage = Math.Clamp(utilization.Gpu, 0, 100);
         if (_getPower is not null && _getPower(_gpuHandle, out var milliwatts) == 0)
-            power = milliwatts / 1000.0;
-        if (_getTemperature is not null && _getTemperature(_gpuHandle, 0, out var degrees) == 0 && degrees <= 110)
+        {
+            var watts = milliwatts / 1000.0;
+            // Filter out transient D3cold wake-up / invalid sentinel power readings (e.g. 590W on a laptop GPU).
+            if (watts is >= 0.0 and <= 250.0)
+                power = watts;
+        }
+        if (_getTemperature is not null && _getTemperature(_gpuHandle, 0, out var degrees) == 0 && degrees is >= 10 and <= 105)
             temperature = (int)degrees;
         if (_getMemory is not null && _getMemory(_gpuHandle, out var gpuMemory) == 0 && gpuMemory.Total > 0)
             memory = new MemoryTelemetry(gpuMemory.Used * 100.0 / gpuMemory.Total, gpuMemory.Used, gpuMemory.Total);
