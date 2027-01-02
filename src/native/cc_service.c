@@ -143,9 +143,29 @@ static int run_pnputil_restart(const wchar_t* pnp_id) {
     return run_hidden_system_cmd(L"pnputil.exe", args);
 }
 
+static int should_auto_launch_app(void) {
+    HKEY hKey = NULL;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\ControlCenter", 0, KEY_READ, &hKey) != ERROR_SUCCESS)
+        return 1;
+    DWORD val = 1;
+    DWORD size = sizeof(val);
+    DWORD type = 0;
+    if (RegQueryValueExW(hKey, L"StartAppOnBoot", NULL, &type, (LPBYTE)&val, &size) != ERROR_SUCCESS || type != REG_DWORD)
+        val = 1;
+    RegCloseKey(hKey);
+    return val != 0 ? 1 : 0;
+}
+
 static int set_startup_enabled(int enabled) {
+    HKEY hKey = NULL;
+    if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\ControlCenter", 0, NULL, 0, KEY_WRITE, NULL, &hKey, NULL) == ERROR_SUCCESS) {
+        DWORD val = enabled ? 1 : 0;
+        RegSetValueExW(hKey, L"StartAppOnBoot", 0, REG_DWORD, (const BYTE*)&val, sizeof(val));
+        RegCloseKey(hKey);
+    }
+
+    run_hidden_system_cmd(L"sc.exe", L"config ControlCenter start= auto");
     if (enabled) {
-        run_hidden_system_cmd(L"sc.exe", L"config ControlCenter start= auto");
         wchar_t args[1024];
         _snwprintf_s(
             args,
@@ -155,7 +175,6 @@ static int set_startup_enabled(int enabled) {
             g_install_dir);
         return run_hidden_system_cmd(L"schtasks.exe", args);
     } else {
-        run_hidden_system_cmd(L"sc.exe", L"config ControlCenter start= demand");
         run_hidden_system_cmd(L"schtasks.exe", L"/Delete /TN \"ControlCenterStartup\" /F");
         return 0;
     }
@@ -259,7 +278,7 @@ static void run_service_loop(void) {
     g_pipe_thread = CreateThread(NULL, 0, pipe_server_proc, NULL, 0, NULL);
 
     while (1) {
-        if (!is_app_running())
+        if (should_auto_launch_app() && !is_app_running())
             launch_app_in_active_session();
 
         if (WaitForSingleObject(g_stop_event, WATCHDOG_INTERVAL_MS) == WAIT_OBJECT_0)

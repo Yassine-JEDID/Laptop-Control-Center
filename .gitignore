@@ -361,3 +361,16 @@ MigrationBackup/
 
 # Fody - auto-generated XML schema
 FodyWeavers.xsd
+
+# Control Center build & generated artifacts
+/artifacts/
+/ControlCenter.App/bin/
+/ControlCenter.App/obj/
+/src/native/*.dll
+/src/native/*.exe
+/src/native/*.lib
+/src/native/*.exp
+/src/native/*.obj
+*.log
+qc
+query

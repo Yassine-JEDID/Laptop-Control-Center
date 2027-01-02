@@ -184,27 +184,6 @@ internal sealed class HardwarePipeClient : IDisposable
                         SetBytes(121, (byte)fanOffset, 0, 0, 14);
                         WriteBytes(4, 7, (byte)fanOffset);
                         return JsonResult(true);
-                    case "FAN_ANTIDUST":
-                        SetBytes(121, 1, 0, 0, 41);
-                        return JsonResult(true);
-                    case "SET_FAN_CUSTOM":
-                        var points = payload.GetProperty("points");
-                        if (points.GetArrayLength() != 3)
-                            return JsonResult(false, null, "Expected 3 fan-curve points");
-                        SetBytes(121, 6, 0, 0, 1);
-                        WriteBytes(4, 5, 6);
-                        var curve = new byte[256];
-                        var d1 = points[0][1].GetInt32();
-                        var t2 = points[1][0].GetInt32();
-                        var d2 = points[1][1].GetInt32();
-                        var t3 = points[2][0].GetInt32();
-                        var d3 = points[2][1].GetInt32();
-                        curve[2] = (byte)t2;
-                        curve[3] = (byte)Math.Round(d2 / 100.0 * 255);
-                        curve[4] = (byte)t3;
-                        curve[5] = (byte)Math.Round(d3 / 100.0 * 255);
-                        SetDCHUDataNative(14, curve, 256);
-                        return JsonResult(true);
                     case "SET_POWER":
                         var powerMode = payload.GetProperty("mode").GetInt32();
                         SetBytes(121, (byte)powerMode, 0, 0, 25);

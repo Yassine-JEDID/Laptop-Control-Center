@@ -264,8 +264,31 @@ static DWORD WINAPI audio_worker_proc(LPVOID param)
     scratch = (float*)malloc((size_t)scratch_frames * 2 * sizeof(float));
     if (!scratch) goto exit_worker;
 
+    UINT32 default_check_ticks = 0;
     while (WaitForSingleObject(g_stop_event, 5) == WAIT_TIMEOUT && InterlockedCompareExchange(&g_running, 1, 1) == 1)
     {
+        if (++default_check_ticks >= 200)
+        {
+            default_check_ticks = 0;
+            IMMDevice* cur_def = NULL;
+            if (SUCCEEDED(IMMDeviceEnumerator_GetDefaultAudioEndpoint(enumerator, eRender, eMultimedia, &cur_def)) && cur_def)
+            {
+                LPWSTR cur_id = NULL;
+                if (SUCCEEDED(IMMDevice_GetId(cur_def, &cur_id)) && cur_id)
+                {
+                    if (src_id[0] && _wcsicmp(cur_id, src_id) != 0)
+                    {
+                        CoTaskMemFree(cur_id);
+                        IMMDevice_Release(cur_def);
+                        InterlockedExchange(&g_device_lost, 1);
+                        InterlockedExchange(&g_running, 0);
+                        break;
+                    }
+                    CoTaskMemFree(cur_id);
+                }
+                IMMDevice_Release(cur_def);
+            }
+        }
         UINT32 packet_frames = 0;
         while (SUCCEEDED(IAudioCaptureClient_GetNextPacketSize(cap_service, &packet_frames)) && packet_frames > 0)
         {

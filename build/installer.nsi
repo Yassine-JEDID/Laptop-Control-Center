@@ -82,6 +82,9 @@ Section "!${APP_NAME} (required)" SecMain
 
   ; Stop/remove any existing service and running app before overwriting
   nsExec::ExecToLog 'sc stop ControlCenter'
+  Sleep 500
+  nsExec::ExecToLog 'taskkill /F /IM ControlCenterService.exe'
+  nsExec::ExecToLog 'taskkill /F /IM ControlCenter.App.exe'
   nsExec::ExecToLog 'sc delete ControlCenter'
   ExecWait 'taskkill /f /im "ControlCenterService.exe"'
   ExecWait 'taskkill /f /im "${APP_EXE}"'
@@ -156,10 +159,13 @@ SectionEnd
 ; ── Uninstaller ─────────────────────────────────────────────
 Section "Uninstall"
 
+  SetOutPath "$TEMP"
   nsExec::ExecToLog 'sc stop ControlCenter'
+  Sleep 500
+  nsExec::ExecToLog 'taskkill /F /IM ControlCenterService.exe'
+  nsExec::ExecToLog 'taskkill /F /IM "${APP_EXE}"'
   nsExec::ExecToLog 'sc delete ControlCenter'
-  ExecWait 'taskkill /f /im "ControlCenterService.exe"'
-  ExecWait 'taskkill /f /im "${APP_EXE}"'
+  Sleep 500
 
   RMDir /r "$INSTDIR"
 
@@ -168,6 +174,7 @@ Section "Uninstall"
 
   ; Remove all registry entries
   DeleteRegKey   HKLM "${REG_KEY}"
+  DeleteRegKey   HKLM "SOFTWARE\ControlCenter"
   DeleteRegValue HKLM \
     "SOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers" \
     "$INSTDIR\${APP_EXE}"
@@ -175,6 +182,7 @@ Section "Uninstall"
     "Software\Microsoft\Windows\CurrentVersion\Run" \
     "${APP_NAME}"
   nsExec::ExecToLog 'schtasks /Delete /TN "LaptopControlCenter" /F'
+  nsExec::ExecToLog 'schtasks /Delete /TN "ControlCenterStartup" /F'
 
   ; Remove Defender exclusion
   DetailPrint "Removing Windows Defender exclusions ..."
